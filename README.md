@@ -302,7 +302,7 @@ wasted-token-tracker/
 
 ## API Reference
 
-All endpoints return JSON. CORS is enabled by default.
+API responses are JSON unless an export or event stream is requested. Browser access is same-origin by default.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -389,7 +389,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for complete guidelines.
 | `PORT` | `3777` | HTTP server port |
 | `WASTED_TOKEN_HOST` | `127.0.0.1` | Bind address |
 | `WASTED_TOKEN_AUTH` | — | Set to `required` to enforce Bearer token auth |
-| `WASTED_TOKEN_NO_AUTH` | — | Set to `1` to disable authentication entirely |
+| `WASTED_TOKEN_NO_AUTH` | — | Deprecated; non-loopback bindings and explicit required mode always enforce authentication |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code configuration directory |
 | `CODEX_HOME` | `~/.codex` | Codex CLI home directory |
 | `ANTIGRAVITY_DIR` | `~/.gemini/antigravity` | Antigravity data directory |
@@ -397,6 +397,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for complete guidelines.
 ```bash
 PORT=8080 WASTED_TOKEN_AUTH=required node server.js
 ```
+
+When authentication is required, retrieve the token from `~/.wasted-token-tracker/auth-secret` and enter it in the dashboard prompt or send an `Authorization: Bearer` header. Credentials are not served in page HTML or accepted in URLs. The authenticated dashboard polls every 30 seconds instead of using native EventSource. Cross-origin desktop overlays need to be updated to use a trusted integration; the existing file-origin overlays are not compatible with this hardening. Docker publishes to loopback by default. Use HTTPS via a trusted reverse proxy for remote access.
 
 ---
 

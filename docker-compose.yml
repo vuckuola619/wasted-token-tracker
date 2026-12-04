@@ -11,7 +11,7 @@ services:
     container_name: wasted-token-tracker
     restart: unless-stopped
     ports:
-      - "3777:3777"
+      - "127.0.0.1:3777:3777"
     environment:
       - PORT=3777
       - WASTED_TOKEN_HOST=0.0.0.0
