@@ -15,7 +15,7 @@
  */
 
 import { basename, join } from 'path';
-import { createHmac, randomBytes } from 'crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import {
   mkdirSync, readFileSync, writeFileSync, appendFileSync,
   readdirSync, unlinkSync, existsSync,
@@ -54,7 +54,7 @@ export function initAuth() {
     mkdirSync(AG_DIR, { recursive: true });
     if (existsSync(AUTH_SECRET_PATH)) {
       authToken = readFileSync(AUTH_SECRET_PATH, 'utf-8').trim();
-      if (authToken.length < 32) {
+      if (!/^[a-f0-9]{64}$/.test(authToken)) {
         // Regenerate if suspiciously short
         authToken = randomBytes(32).toString('hex');
         writeFileSync(AUTH_SECRET_PATH, authToken + '\n', { mode: 0o600 });
@@ -79,42 +79,55 @@ export function getAuthToken() {
 
 /**
  * Validate an incoming request's authentication.
- * Accepts: Authorization: Bearer <token> OR ?token=<token> (for SSE/EventSource).
+ * Accepts only Authorization: Bearer <token>. Secrets in URLs are rejected.
  * Returns true if valid, false if not.
  */
 export function validateAuth(req) {
-  if (!authToken) return true; // Auth not initialized — allow
+  if (!authToken) return false;
+  const header = req.headers?.authorization;
+  if (typeof header !== 'string') return false;
+  const match = /^Bearer ([a-f0-9]{64})$/i.exec(header);
+  if (!match) return false;
+  const candidate = Buffer.from(match[1], 'utf8');
+  const expected = Buffer.from(authToken, 'utf8');
+  return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+}
 
-  // Check Authorization header (primary mechanism)
-  const authHeader = req.headers?.authorization;
-  if (authHeader) {
-    const parts = authHeader.split(' ');
-    if (parts.length === 2 && parts[0] === 'Bearer' && parts[1] === authToken) {
-      return true;
-    }
-  }
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
-  // Check query parameter (fallback for SSE/EventSource which can't set headers)
-  try {
-    const url = new URL(req.url, 'http://localhost');
-    const qToken = url.searchParams.get('token');
-    if (qToken && qToken === authToken) return true;
-  } catch { /* malformed URL */ }
-
-  return false;
+export function isAuthRequired() {
+  const host = process.env.WASTED_TOKEN_HOST || '127.0.0.1';
+  return !LOOPBACK_HOSTS.has(host.toLowerCase()) || process.env.WASTED_TOKEN_AUTH === 'required';
 }
 
 /**
- * Check if auth requirement should be enforced.
- * Auth is required when the server is bound to non-localhost addresses,
- * or when WASTED_TOKEN_AUTH=required is set.
+ * Protect the local dashboard from cross-site requests and DNS rebinding.
+ * Reject malformed authorities and request targets before route handling.
+ * Reverse proxies should preserve the original Host header.
  */
-export function isAuthRequired() {
-  if (process.env.WASTED_TOKEN_NO_AUTH === '1') return false;
-  if (process.env.WASTED_TOKEN_AUTH === 'required') return true;
-  // If bound to non-localhost, auth is required
-  const host = process.env.WASTED_TOKEN_HOST || '127.0.0.1';
-  return host !== '127.0.0.1' && host !== 'localhost' && host !== '::1';
+export function isTrustedRequest(req, bindingHost = '127.0.0.1') {
+  const headers = req.headers || {};
+  const host = headers.host;
+  if (typeof host !== 'string' || !host || /[\s,/@?#%\\]/.test(host)) return false;
+  if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) return false;
+  let authority;
+  try {
+    authority = new URL('http://' + host);
+    if (authority.username || authority.password || authority.pathname !== '/') return false;
+    new URL(req.url, authority);
+  } catch { return false; }
+  if (LOOPBACK_HOSTS.has(bindingHost.toLowerCase()) && !LOOPBACK_HOSTS.has(authority.hostname)) return false;
+  if (headers['sec-fetch-site'] === 'cross-site') return false;
+  if (headers.origin !== undefined) {
+    if (typeof headers.origin !== 'string') return false;
+    try {
+      const origin = new URL(headers.origin);
+      if (!['http:', 'https:'].includes(origin.protocol) ||
+          origin.origin !== headers.origin ||
+          origin.host !== authority.host) return false;
+    } catch { return false; }
+  }
+  return true;
 }
 
 // ─── Rate Limiting (Sliding Window, ISO 27001 A.13.1 / SOC 2 CC6.6) ──────────
@@ -217,7 +230,7 @@ export function applySecurityHeaders(res) {
   res.setHeader('X-XSS-Protection', '0');
 
   // Control referrer information
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Referrer-Policy', 'no-referrer');
 
   // Disable unnecessary browser features
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
@@ -445,13 +458,9 @@ export function redactProjectName(name) {
  * Characters =, +, -, @, \t, \r at the start can trigger Excel/Sheets formulas.
  */
 export function csvSafe(val) {
-  const s = String(val);
-  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
-  // Escape double quotes and wrap in quotes if contains comma
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
+  let s = String(val);
+  if (/^[\t\r\n]|^\s*[=+\-@]/.test(s)) s = "'" + s;
+  return /[,"\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
 // ─── Network Egress Validation (SOC 2 CC6.1) ──────────────────────────────────

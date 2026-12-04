@@ -41,7 +41,7 @@ import {
   ValidationError, isPathSafe, csvSafe, auditLog,
   initSecurity, shutdownSecurity, canAcceptSSE, incrementSSE,
   decrementSSE, getSSECount, isURLLengthValid, validateTokenCounts,
-  validateAuth, isAuthRequired, getAuthToken, redactProjectName,
+  validateAuth, isAuthRequired, isTrustedRequest, redactProjectName,
 } from './security.js';
 import {
   loadBudgetConfig, saveBudgetConfig, getBudgetConfig,
@@ -102,7 +102,6 @@ async function handleAPI(req, res) {
   }
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
 
   try {
     // ─── Health Check ──────────────────────────────────────────────────
@@ -616,18 +615,12 @@ async function serveStatic(req, res) {
   try {
     let content = await readFile(fullPath);
 
-    // Inject auth token into HTML via <meta> tag (CSP-safe, no inline script)
-    if (ext === '.html') {
-      const token = getAuthToken();
-      if (token) {
-        let html = content.toString('utf-8');
-        html = html.replace(
-          '<meta charset="UTF-8">',
-          `<meta charset="UTF-8">\n  <meta name="ag-auth-token" content="${token}">`
-        );
-        res.setHeader('Content-Type', MIME[ext]);
-        return res.end(html);
-      }
+    // Expose only the authentication mode, never the server credential.
+    if (ext === '.html' && isAuthRequired()) {
+      content = content.toString('utf-8').replace(
+        '<meta charset="UTF-8">',
+        '<meta charset="UTF-8">\n  <meta name="ag-auth-required" content="true">'
+      );
     }
 
     res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream');
@@ -643,6 +636,12 @@ async function serveStatic(req, res) {
 const server = http.createServer(async (req, res) => {
   // Apply security headers to ALL responses
   applySecurityHeaders(res);
+
+  if (!isTrustedRequest(req, HOST)) {
+    res.statusCode = 403;
+    res.setHeader('Content-Type', 'application/json');
+    return res.end(JSON.stringify({ error: 'Request origin or host not allowed' }));
+  }
 
   // Only allow specific methods
   const allowedMethods = ['GET', 'DELETE', 'PUT', 'POST', 'OPTIONS'];
@@ -833,8 +832,7 @@ async function main() {
     console.log(`  💱 Currency:   http://${HOST}:${PORT}/api/currency`);
     console.log(`  🔒 Security:   Rate limiting (${120}/min), CSP, Auth, localhost-only`);
     if (isAuthRequired()) {
-      const token = getAuthToken();
-      console.log(`  🔑 Auth Token: ${token?.slice(0, 8)}...${token?.slice(-4)} (full token in ~/.wasted-token-tracker/auth-secret)`);
+      console.log('  🔑 Authentication required. Read the local auth-secret file to authenticate.');
     } else {
       console.log(`  🔑 Auth:       Not enforced (localhost binding). Set WASTED_TOKEN_AUTH=required to enable.`);
     }

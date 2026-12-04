@@ -4,7 +4,8 @@
 
 | Version | Supported          |
 |---------|-------------------|
-| 1.3.x   | Current release    |
+| 1.4.x   | Current release    |
+| 1.3.x   | Previous release   |
 | 1.2.x   | Security patches   |
 | < 1.2   | Not supported      |
 
@@ -12,9 +13,9 @@
 
 Wasted Token Tracker is designed with **security-by-default** principles:
 
-### Data Privacy (GDPR Compliant)
+### Data Privacy
 - **No PII Collection** -- Only reads token counts, model names, and file sizes
-- **No External Transmission** -- All data stays on your machine
+- **Local processing** -- Session analytics are processed locally. Pricing and exchange-rate lookups use external services; configured webhooks can transmit selected usage summaries.
 - **No API Keys Required** -- Reads session files directly from disk
 - **No Telemetry** -- Zero tracking, zero analytics, zero call-home
 - **Data Minimization** -- Project names are sanitized to basenames only
@@ -22,17 +23,17 @@ Wasted Token Tracker is designed with **security-by-default** principles:
 
 ### Authentication
 - **Bearer Token Auth** -- Auto-generated 32-byte hex token, persisted at `~/.wasted-token-tracker/auth-secret`
-- **Localhost Bypass** -- Auth not enforced when bound to localhost (configurable)
+- **Localhost mode** -- Authentication is optional only on loopback bindings. Host and origin checks protect against cross-site access and DNS rebinding.
 - **Environment Override** -- Set `WASTED_TOKEN_AUTH=required` for mandatory auth on all bindings
-- **CSP-Safe Injection** -- Auth token injected via `<meta>` tag, no inline scripts
+- **Credential handling** -- Bearer tokens are never included in served HTML or accepted in URLs. Required-mode dashboard users supply the token themselves.
 
 ### Network Security
 - **Single Egress Point** -- Only fetches LiteLLM pricing from `raw.githubusercontent.com` and ECB exchange rates from `api.frankfurter.dev`
-- **Network Egress Allowlist** -- All outgoing URLs are validated against an allowlist
+- **Network egress** -- Some pricing operations have destination checks; webhook destinations are user-configurable and are not covered by a universal egress allowlist.
 - **Localhost-Only Binding** -- Server binds to `127.0.0.1` by default
 - **Rate Limiting** -- 120 requests/minute per IP (sliding window, persisted across restarts)
 - **SSE Connection Limit** -- Maximum 50 concurrent streaming connections
-- **Webhook URL Validation** -- Outbound webhook URLs limited to 512 characters, HTTPS required for production
+- **Webhook destinations** -- Administrators should configure only trusted destinations. Webhook URLs currently accept HTTP(S); destination restrictions and secret handling require further hardening.
 
 ### Input Validation
 - **Parameter Allowlisting** -- All query params validated against known values
@@ -47,7 +48,7 @@ All responses include:
 - `X-Content-Type-Options: nosniff`
 - `X-Frame-Options: DENY`
 - `Content-Security-Policy` (strict policy: script-src 'self' cdn.jsdelivr.net)
-- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Referrer-Policy: no-referrer`
 - `Permissions-Policy` (all features disabled)
 - `Cache-Control: no-store` (API responses)
 

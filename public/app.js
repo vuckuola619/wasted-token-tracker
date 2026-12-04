@@ -19,7 +19,10 @@ function safeHref(url) {
 }
 
 // ─── Auth ────────────────────────────────────────────────────────────────────────
-const AUTH_TOKEN = document.querySelector('meta[name="ag-auth-token"]')?.content || '';
+const AUTH_REQUIRED = document.querySelector('meta[name="ag-auth-required"]')?.content === 'true';
+const AUTH_TOKEN = AUTH_REQUIRED
+  ? (window.prompt('Enter your dashboard token from ~/.wasted-token-tracker/auth-secret') || '').trim()
+  : '';
 const AUTH_HEADERS = AUTH_TOKEN ? { 'Authorization': 'Bearer ' + AUTH_TOKEN } : {};
 
 // ─── State ──────────────────────────────────────────────────────────────────────
@@ -91,7 +94,7 @@ function fmtTok(n) { if (!n) return '0'; if (n < 1e3) return n.toString(); if (n
 function fmtNum(n) { return (n || 0).toLocaleString(); }
 
 // ─── API ────────────────────────────────────────────────────────────────────────
-async function fetchJSON(url) { const r = await fetch(url, { headers: AUTH_HEADERS }); return r.json(); }
+async function fetchJSON(url) { const r = await fetch(url, { headers: AUTH_HEADERS }); if (!r.ok) throw new Error('API request failed: ' + r.status); return r.json(); }
 
 async function loadProviders() {
   providersData = await fetchJSON('/api/providers');
@@ -604,8 +607,23 @@ function setLive(on) {
 function connectSSE() {
   if (sse) try { sse.close(); } catch {}
   try {
-    const sseUrl = AUTH_TOKEN ? `/api/events?token=${encodeURIComponent(AUTH_TOKEN)}` : '/api/events';
-    sse = new EventSource(sseUrl);
+    // EventSource cannot set Authorization headers. Never send credentials in URLs.
+    if (AUTH_REQUIRED) {
+      const indicator = document.getElementById('liveLabel');
+      if (indicator) indicator.textContent = 'Polling';
+      let refreshing = false;
+      setInterval(async () => {
+        if (refreshing) return;
+        refreshing = true;
+        try {
+          await Promise.all([loadSummary(), loadBudget(), loadTrends()]);
+          renderTrendChart();
+        } catch { setLive(false); }
+        finally { refreshing = false; }
+      }, 30000);
+      return;
+    }
+    sse = new EventSource('/api/events');
     sse.addEventListener('connected', () => setLive(true));
     sse.addEventListener('session-update', () => {
       loadSummary();
@@ -678,5 +696,5 @@ async function init() {
 }
 window.addEventListener('load', () => {
   init();
-  setInterval(() => { if (!sse || sse.readyState === EventSource.CLOSED) loadSummary(); }, 300000);
+  if (!AUTH_REQUIRED) setInterval(() => { if (!sse || sse.readyState === EventSource.CLOSED) loadSummary(); }, 300000);
 });
