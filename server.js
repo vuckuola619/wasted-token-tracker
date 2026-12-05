@@ -21,6 +21,7 @@
  *   - GET /api/currency    → Currency config + rates
  *   - PUT /api/currency    → Change currency
  *   - GET /api/events      → Server-Sent Events (real-time)
+ *   - GET /api/live        → Constant unauthenticated liveness check
  *   - GET /api/health      → Health check (with watcher status)
  *   - DELETE /api/cache    → Purge all cached data (GDPR erasure)
  * 
@@ -37,11 +38,11 @@ import { getActiveProviders, getProviderNames, getProviderWatchPaths } from './p
 import { getModelHintsPath, saveModelHints, invalidateModelHintsCache } from './providers/antigravity.js';
 import { FileWatcher, SSEManager } from './watcher.js';
 import {
-  applySecurityHeaders, checkRateLimit, validateQueryParams,
-  ValidationError, isPathSafe, csvSafe, auditLog,
+  applySecurityHeaders, checkRateLimit, shouldAuditRateLimit, validateQueryParams,
+  ValidationError, isPathSafe, serializeCsv, auditLog,
   initSecurity, shutdownSecurity, canAcceptSSE, incrementSSE,
   decrementSSE, getSSECount, isURLLengthValid, validateTokenCounts,
-  validateAuth, isAuthRequired, isTrustedRequest, redactProjectName,
+  isAPIRequestAuthorized, isAuthRequired, isTrustedRequest, redactProjectName,
 } from './security.js';
 import {
   loadBudgetConfig, saveBudgetConfig, getBudgetConfig,
@@ -91,19 +92,14 @@ async function handleAPI(req, res) {
     return json(res, { error: 'URL too long' });
   }
 
-  // Rate limiting
-  const rateCheck = checkRateLimit(req);
-  res.setHeader('X-RateLimit-Remaining', rateCheck.remaining);
-  if (!rateCheck.allowed) {
-    res.statusCode = 429;
-    res.setHeader('Retry-After', Math.ceil(rateCheck.resetMs / 1000));
-    auditLog('rate_limited', { path });
-    return json(res, { error: 'Too many requests. Try again later.' });
-  }
-
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
   try {
+    // ─── Liveness Check ────────────────────────────────────────────────
+    if (path === '/api/live') {
+      return json(res, { status: 'ok' });
+    }
+
     // ─── Health Check ──────────────────────────────────────────────────
     if (path === '/api/health') {
       return json(res, {
@@ -383,10 +379,8 @@ async function handleAPI(req, res) {
       if (params.format === 'csv') {
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="wasted-token-tracker-${params.period}.csv"`);
-        const head = Object.keys(rows[0] || {}).map(csvSafe).join(',');
-        const body = rows.map(r => Object.values(r).map(csvSafe).join(',')).join('\n');
         auditLog('data_export', { format: 'csv', period: params.period, rows: rows.length });
-        return res.end(head + '\n' + body);
+        return res.end(serializeCsv(rows));
       }
       auditLog('data_export', { format: 'json', period: params.period, rows: rows.length });
       return json(res, { period: params.period, rows });
@@ -637,6 +631,23 @@ const server = http.createServer(async (req, res) => {
   // Apply security headers to ALL responses
   applySecurityHeaders(res);
 
+  // Admit requests before authentication, routing, or attacker-triggerable logging.
+  const rateCheck = checkRateLimit(req);
+  res.setHeader('X-RateLimit-Remaining', rateCheck.remaining);
+  if (!rateCheck.allowed) {
+    res.statusCode = 429;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Retry-After', Math.ceil(rateCheck.resetMs / 1000));
+    if (shouldAuditRateLimit(req)) {
+      auditLog('rate_limited', {
+        path: typeof req.url === 'string' ? req.url.slice(0, 256) : '',
+        ip: req.socket?.remoteAddress,
+        level: 'warn',
+      });
+    }
+    return json(res, { error: 'Too many requests. Try again later.' });
+  }
+
   if (!isTrustedRequest(req, HOST)) {
     res.statusCode = 403;
     res.setHeader('Content-Type', 'application/json');
@@ -659,10 +670,10 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  // Authentication check for API endpoints (except health)
+  // Authentication check for API endpoints (except constant liveness)
   if (req.url.startsWith('/api/')) {
     const apiPath = new URL(req.url, `http://localhost:${PORT}`).pathname;
-    if (apiPath !== '/api/health' && isAuthRequired() && !validateAuth(req)) {
+    if (apiPath !== '/api/live' && !isAPIRequestAuthorized(req)) {
       res.statusCode = 401;
       res.setHeader('Content-Type', 'application/json');
       res.setHeader('WWW-Authenticate', 'Bearer');
@@ -831,11 +842,7 @@ async function main() {
     console.log(`  🔗 Webhooks:   http://${HOST}:${PORT}/api/webhooks`);
     console.log(`  💱 Currency:   http://${HOST}:${PORT}/api/currency`);
     console.log(`  🔒 Security:   Rate limiting (${120}/min), CSP, Auth, localhost-only`);
-    if (isAuthRequired()) {
-      console.log('  🔑 Authentication required. Read the local auth-secret file to authenticate.');
-    } else {
-      console.log(`  🔑 Auth:       Not enforced (localhost binding). Set WASTED_TOKEN_AUTH=required to enable.`);
-    }
+    console.log('  🔑 Authentication required. Read the local auth-secret file to authenticate.');
     console.log('');
     auditLog('server_ready', { port: PORT, host: HOST, authRequired: isAuthRequired(), features: ['trends', 'budget', 'webhooks', 'currency'] });
   });

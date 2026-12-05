@@ -23,6 +23,8 @@ import { getActiveProviders } from './providers/index.js';
 import { loadPricing } from './models.js';
 import { loadBudgetConfig, getBudgetConfig, saveBudgetConfig, checkBudgets, computeSpending } from './budget.js';
 import { loadCurrencyConfig, saveCurrencyConfig, getCurrentCurrency, convertFromUSD, CURRENCIES } from './currency.js';
+import { serializeCsv } from './security.js';
+import { escapeTerminalText } from './security.js';
 import { writeFile } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
@@ -111,7 +113,7 @@ async function cmdSummary() {
   console.log(`\n  ${c.bold}TOP MODELS${c.reset}`);
   const topModels = summary.models.slice(0, 5);
   for (const m of topModels) {
-    console.log(`  ${c.dim}·${c.reset} ${m.name}: ${fmtNum(m.inputTokens + m.outputTokens)} tokens (${fmtCost(m.costUSD)})`);
+    console.log(`  ${c.dim}·${c.reset} ${escapeTerminalText(m.name)}: ${fmtNum(m.inputTokens + m.outputTokens)} tokens (${fmtCost(m.costUSD)})`);
   }
 
   console.log(`\n  ${c.gray}Commands: wasted-token budget | currency | tray | submit | export${c.reset}\n`);
@@ -208,10 +210,8 @@ async function cmdExport(args) {
   }));
 
   if (format === 'csv') {
-    const head = Object.keys(rows[0] || {}).join(',');
-    const body = rows.map(r => Object.values(r).join(',')).join('\n');
     const outPath = join(process.cwd(), `wasted-token-tracker-${period}.csv`);
-    await writeFile(outPath, head + '\n' + body);
+    await writeFile(outPath, serializeCsv(rows));
     console.log(`\n${c.green}✓ Exported to ${outPath}${c.reset}\n`);
   } else {
     const outPath = join(process.cwd(), `wasted-token-tracker-${period}.json`);
