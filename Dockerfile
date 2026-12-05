@@ -10,6 +10,7 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package.json \
+    analytics.js \
     billing-window.js \
     budget.js \
     cli.js \
@@ -36,6 +37,7 @@ COPY providers/aider.js \
     providers/extended.js \
     providers/geminicli.js \
     providers/index.js \
+    providers/ingestion.js \
     providers/roocode.js \
     providers/sqlite_providers.js \
     providers/types.js \
@@ -78,6 +80,7 @@ WORKDIR /app
 # Copy application files
 COPY --from=builder --chown=agtoken:agtoken \
     /app/package.json \
+    /app/analytics.js \
     /app/billing-window.js \
     /app/budget.js \
     /app/cli.js \
@@ -96,7 +99,7 @@ COPY --from=builder --chown=agtoken:agtoken /app/providers/ ./providers/
 COPY --from=builder --chown=agtoken:agtoken /app/public/ ./public/
 
 # Create config directory
-RUN mkdir -p /home/agtoken/.ag-code-token && \
+RUN mkdir -p /home/agtoken/.wasted-token-tracker && \
     chown -R agtoken:agtoken /home/agtoken
 
 # Switch to non-root user
@@ -104,8 +107,8 @@ USER agtoken
 
 # Environment defaults
 ENV PORT=3777
-ENV AG_TOKEN_HOST=0.0.0.0
-ENV AG_TOKEN_AUTH=required
+ENV WASTED_TOKEN_HOST=0.0.0.0
+ENV WASTED_TOKEN_AUTH=required
 ENV HOME=/home/agtoken
 ENV NODE_ENV=production
 
@@ -117,7 +120,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://localhost:3777/api/live || exit 1
 
 # Volumes for persistent data
-VOLUME ["/home/agtoken/.ag-code-token"]
+VOLUME ["/home/agtoken/.wasted-token-tracker"]
 # Mount session directories from host:
 # -v ~/.gemini:/home/agtoken/.gemini:ro
 # -v ~/.claude:/home/agtoken/.claude:ro

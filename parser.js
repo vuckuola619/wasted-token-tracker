@@ -8,7 +8,8 @@
  */
 
 import { discoverAllSessions, getProvider } from './providers/index.js';
-import { getShortModelName } from './models.js';
+import { getShortModelName, getExactModelPricing } from './models.js';
+import { analyzeUsage } from './analytics.js';
 import { isValidProviderCall, validateTokenCounts, validateTimestamp, auditLog } from './security.js';
 import { convertFromUSD, getCurrentCurrency } from './currency.js';
 import { createIngestionContext, IngestionLimitError } from './providers/ingestion.js';
@@ -344,6 +345,9 @@ export async function getAggregateSummary(period = 'week', providerFilter = 'all
     totalApiCalls: totalCalls,
     projectCount: projects.length,
     efficiency: summarizeEfficiency(projects),
+    diagnostics: analyzeUsage((function* () {
+      for (const project of projects) yield* project.calls;
+    })(), { lookupPricing: getExactModelPricing }),
     timeseries: Object.entries(dailyTotals).sort((a,b) => a[0].localeCompare(b[0])),
     models: Object.entries(modelTotals).sort(([, a], [, b]) => b.costUSD - a.costUSD).map(([name, d]) => ({ name, model: d.modelId, ...d })),
     tools: Object.entries(toolTotals).sort(([, a], [, b]) => b.calls - a.calls).map(([name, d]) => ({ name, ...d })),

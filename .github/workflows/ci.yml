@@ -19,3 +19,11 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm run lint
       - run: npm test
+      - run: npm run test:package
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t wtt-smoke .
+      - name: Verify packaged imports in container
+        run: docker run --rm --entrypoint node wtt-smoke --input-type=module -e "import('./index.js').then(m => { if (typeof m.analyzeUsage !== 'function') process.exit(1) })"

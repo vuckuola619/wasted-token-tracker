@@ -35,7 +35,7 @@
 
 You use AI coding tools daily — Claude Code, Codex, Cursor, perhaps Copilot. Each burns through tokens at different rates with different pricing. But there is **no unified view** of where your money goes.
 
-**Wasted Token Tracker** reads the session files your tools already write to disk, normalizes them into a common format, and renders a real-time dashboard. No API keys. No external services. No data leaves your machine.
+**Wasted Token Tracker** reads the session files your tools already write to disk, normalizes them into a common format, and renders a real-time dashboard. No AI-provider API keys required. Session processing is local; optional pricing and currency lookups contact external services, and configured webhooks can send usage summaries.
 
 ---
 
@@ -496,3 +496,22 @@ The highest-impact contribution is **adding a new provider**. If you use an AI c
 ### Usage-derived efficiency indicators
 
 The summary API includes `efficiency.averageEstimatedCostPerCallUSD`, `inputOutputTokenRatio`, and `claudeCache.readShare` (Claude cache reads divided by uncached input + cache writes + cache reads). No data yields `null`, not a fabricated efficiency score. The dashboard shows estimated API cost per call and Claude cache read share. API-price estimates are not invoices, subscription charges, or quota measurements. Cross-provider token accounting can differ; the aggregate input/output ratio is descriptive, not a universal efficiency rating.
+
+
+### Reusable analytics SDK (offline)
+
+After the release is published to npm, developers can import `wasted-token-tracker/analytics`. The same module can be imported directly from the source checkout today. It accepts an iterable of normalized call records and does not read private session files, prompts or network resources.
+
+```js
+import { analyzeUsage } from 'wasted-token-tracker/analytics';
+import { getExactModelPricing } from 'wasted-token-tracker';
+
+const result = analyzeUsage([{ provider: 'claude', model: 'claude-sonnet-4-6',
+  inputTokens: 100000, outputTokens: 2000,
+  cacheCreationInputTokens: 0, cacheReadInputTokens: 900000 }],
+  { lookupPricing: getExactModelPricing });
+console.log(result.claude.cacheReadShare); // 0.9
+console.log(result.pricing.exactMatchCoverage); // 1
+```
+
+Exact pricing coverage measures canonical model matches, not verified invoices or current price accuracy. Unmatched model IDs may still receive heuristic estimates from the legacy pricing engine; review these before relying on totals. Context and cache signals indicate opportunities to investigate, not proof of waste or guaranteed savings. Thresholds are configurable. The summary API and MCP summary expose diagnostics; dashboard shows exact pricing coverage. The `npm run test:package` check builds and installs a local tarball offline, without publishing it.

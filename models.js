@@ -383,6 +383,13 @@ function getCanonicalName(model) {
     .toLowerCase();
 }
 
+/** Exact canonical pricing match; deliberately excludes heuristic prefix matches. */
+export function getExactModelPricing(model) {
+  const canonical = getCanonicalName(model);
+  if (canonical === null) return null;
+  return pricingCache?.get(canonical) ?? (Object.hasOwn(FALLBACK_PRICING, canonical) ? FALLBACK_PRICING[canonical] : null);
+}
+
 export function getModelCosts(model) {
   const canonical = getCanonicalName(model);
   if (canonical === null) return null;

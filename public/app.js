@@ -209,6 +209,7 @@ function render() {
         <div class="metric-label">${I.dollar} Estimated API Cost</div>
         <div class="metric-value">${fmtCost(d.totalCostUSD)}</div>
         <div class="metric-sub">${esc(d.period)}${d.totalCostLocal ? ' · ' + esc(d.totalCostLocal.formatted) : ''}</div>
+        <div class="metric-sub">Exact pricing match: ${d.diagnostics?.pricing?.exactMatchCoverage == null ? '—' : (100 * d.diagnostics.pricing.exactMatchCoverage).toFixed(1) + '% of calls'}${d.diagnostics?.pricing?.unmatchedCalls ? ' · ' + fmtNum(d.diagnostics.pricing.unmatchedCalls) + ' unmatched' : ''}</div>
       </div>
       <div class="card">
         <div class="metric-label">${I.coins} Total Tokens</div>
