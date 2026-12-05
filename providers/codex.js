@@ -17,10 +17,10 @@
  * Deduplication by cumulative token total cross-check.
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 const MODEL_DISPLAY_NAMES = {
   'gpt-5.3-codex': 'GPT-5.3 Codex',
@@ -53,9 +53,9 @@ function sanitizeProject(cwd) {
   return cwd.replace(/^\//, '').replace(/\//g, '-');
 }
 
-async function readFirstLine(filePath) {
+async function readFirstLine(filePath, budget) {
   try {
-    const content = await readFile(filePath, 'utf-8');
+    const content = await readSessionText(filePath, budget);
     const line = content.split('\n')[0];
     if (!line?.trim()) return null;
     return JSON.parse(line);
@@ -64,8 +64,8 @@ async function readFirstLine(filePath) {
   }
 }
 
-async function isValidCodexSession(filePath) {
-  const entry = await readFirstLine(filePath);
+async function isValidCodexSession(filePath, budget) {
+  const entry = await readFirstLine(filePath, budget);
   if (!entry) return { valid: false };
   const valid = entry.type === 'session_meta' &&
     typeof entry.payload?.originator === 'string' &&
@@ -89,13 +89,14 @@ export const codex = {
     return TOOL_NAME_MAP[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('codex');
     const sessionsDir = join(getCodexDir(), 'sessions');
     const sources = [];
 
     let years;
     try {
-      years = await readdir(sessionsDir);
+      years = await boundedReaddir(sessionsDir, budget);
     } catch {
       return sources;
     }
@@ -103,25 +104,22 @@ export const codex = {
     for (const year of years) {
       if (!/^\d{4}$/.test(year)) continue;
       const yearDir = join(sessionsDir, year);
-      const months = await readdir(yearDir).catch(() => []);
+      const months = await boundedReaddir(yearDir, budget).catch(() => []);
 
       for (const month of months) {
         if (!/^\d{2}$/.test(month)) continue;
         const monthDir = join(yearDir, month);
-        const days = await readdir(monthDir).catch(() => []);
+        const days = await boundedReaddir(monthDir, budget).catch(() => []);
 
         for (const day of days) {
           if (!/^\d{2}$/.test(day)) continue;
           const dayDir = join(monthDir, day);
-          const files = await readdir(dayDir).catch(() => []);
+          const files = await boundedReaddir(dayDir, budget).catch(() => []);
 
           for (const file of files) {
             if (!file.startsWith('rollout-') || !file.endsWith('.jsonl')) continue;
             const filePath = join(dayDir, file);
-            const s = await stat(filePath).catch(() => null);
-            if (!s?.isFile()) continue;
-
-            const { valid, meta } = await isValidCodexSession(filePath);
+            const { valid, meta } = await isValidCodexSession(filePath, budget);
             if (!valid || !meta) continue;
 
             const cwd = meta.payload?.cwd ?? 'unknown';
@@ -134,12 +132,13 @@ export const codex = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('codex');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch {
           return;
         }

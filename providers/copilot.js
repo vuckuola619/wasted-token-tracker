@@ -12,10 +12,11 @@
  * so this provider tracks conversation volume and estimates costs.
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function getCopilotDirs() {
   const extensionId = 'github.copilot-chat';
@@ -56,12 +57,13 @@ export const copilot = {
     return rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('copilot');
     const sources = [];
 
     for (const dir of getCopilotDirs()) {
       try {
-        const entries = await readdir(dir);
+        const entries = await boundedReaddir(dir, budget);
         for (const entry of entries) {
           const full = join(dir, entry);
           const s = await stat(full).catch(() => null);
@@ -70,7 +72,7 @@ export const copilot = {
             sources.push({ path: full, project: 'copilot-chat', provider: 'copilot' });
           }
           if (s.isDirectory()) {
-            const subFiles = await readdir(full).catch(() => []);
+            const subFiles = await boundedReaddir(full, budget).catch(() => []);
             for (const sf of subFiles) {
               if (sf.endsWith('.json') || sf.endsWith('.jsonl')) {
                 sources.push({ path: join(full, sf), project: entry, provider: 'copilot' });
@@ -84,12 +86,13 @@ export const copilot = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('copilot');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         let data;

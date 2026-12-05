@@ -16,10 +16,10 @@
  * Default model: claude-sonnet-4-5
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 const DEFAULT_MODEL = 'claude-sonnet-4-5';
 
@@ -60,14 +60,13 @@ export const amp = {
     return rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('amp');
     const sources = [];
 
     for (const dir of getAmpDirs()) {
       try {
-        const s = await stat(dir).catch(() => null);
-        if (!s?.isDirectory()) continue;
-        const files = await readdir(dir, { recursive: true }).catch(() => []);
+        const files = await boundedReaddir(dir, budget, { recursive: true }).catch(() => []);
         for (const file of (Array.isArray(files) ? files : [])) {
           const name = typeof file === 'string' ? file : file.name;
           if (name && (name.endsWith('.json') || name.endsWith('.jsonl'))) {
@@ -85,12 +84,13 @@ export const amp = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('amp');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         // Try parsing as a single JSON array (Amp's thread format)

@@ -18,7 +18,7 @@ import { basename, join } from 'path';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import {
   mkdirSync, readFileSync, writeFileSync, appendFileSync,
-  readdirSync, unlinkSync, existsSync,
+  readdirSync, unlinkSync, existsSync, statSync,
 } from 'fs';
 import { homedir } from 'os';
 
@@ -36,6 +36,7 @@ const HMAC_KEY_PATH = join(AG_DIR, 'hmac-key');
 const AUDIT_LOG_DIR = join(AG_DIR, 'audit');
 const RATE_LIMIT_PATH = join(AG_DIR, 'rate-limits.json');
 const MAX_AUDIT_LOG_FILES = 7;                // 7-day retention
+const MAX_AUDIT_LOG_SIZE = 10 * 1024 * 1024;  // 10 MiB per daily file
 
 // ─── Allowed Values (Whitelist) ────────────────────────────────────────────────
 const VALID_PERIODS = new Set(['today', 'week', '30days', 'month', 'all']);
@@ -95,9 +96,16 @@ export function validateAuth(req) {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
+/**
+ * API authentication is mandatory on every network binding. Loopback is shared
+ * by all OS users and therefore does not establish the caller's identity.
+ */
 export function isAuthRequired() {
-  const host = process.env.WASTED_TOKEN_HOST || '127.0.0.1';
-  return !LOOPBACK_HOSTS.has(host.toLowerCase()) || process.env.WASTED_TOKEN_AUTH === 'required';
+  return true;
+}
+
+export function isAPIRequestAuthorized(req) {
+  return !isAuthRequired() || validateAuth(req);
 }
 
 /**
@@ -132,6 +140,7 @@ export function isTrustedRequest(req, bindingHost = '127.0.0.1') {
 
 // ─── Rate Limiting (Sliding Window, ISO 27001 A.13.1 / SOC 2 CC6.6) ──────────
 const rateLimitMap = new Map();
+const rateLimitAuditMap = new Map();
 const CLEANUP_INTERVAL_MS = 5 * 60_000; // cleanup stale entries every 5 min
 
 // Periodic cleanup to prevent memory leak from abandoned IPs
@@ -146,6 +155,9 @@ function startRateLimitCleanup() {
       } else {
         rateLimitMap.set(ip, recent);
       }
+    }
+    for (const [ip, loggedAt] of rateLimitAuditMap) {
+      if (now - loggedAt >= RATE_LIMIT_WINDOW_MS) rateLimitAuditMap.delete(ip);
     }
   }, CLEANUP_INTERVAL_MS);
   cleanupTimer.unref(); // don't keep process alive
@@ -211,6 +223,20 @@ export function checkRateLimit(req) {
   return { allowed: true, remaining: RATE_LIMIT_MAX - recent.length, resetMs: 0 };
 }
 
+/**
+ * Return true once per rate-limit window for each rejected client.
+ * This preserves a rejection audit trail without letting denied requests
+ * produce one synchronous console and file write apiece.
+ */
+export function shouldAuditRateLimit(req) {
+  const ip = req.socket?.remoteAddress || '127.0.0.1';
+  const now = Date.now();
+  const loggedAt = rateLimitAuditMap.get(ip);
+  if (loggedAt !== undefined && now - loggedAt < RATE_LIMIT_WINDOW_MS) return false;
+  rateLimitAuditMap.set(ip, now);
+  return true;
+}
+
 // ─── Security Headers (OWASP Best Practices) ──────────────────────────────────
 
 /**
@@ -235,13 +261,13 @@ export function applySecurityHeaders(res) {
   // Disable unnecessary browser features
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
 
-  // Content Security Policy — strict, NO 'unsafe-inline' for scripts
-  // All JS is served from external app.js; ECharts from CDN
+  // Content Security Policy — strict, NO 'unsafe-inline' or remote scripts
+  // All executable dashboard code is served from this repository's public directory.
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
-    "script-src 'self' https://cdn.jsdelivr.net",
+    "script-src 'self'",
     "img-src 'self' data:",
     "connect-src 'self'",
     "frame-ancestors 'none'",
@@ -386,15 +412,81 @@ export function sanitizeString(value, maxLength = 200) {
     .slice(0, maxLength);
 }
 
-// ─── Token Count Validation (SOC 2 CC8.1 — Data Integrity) ───────────────────
+const TERMINAL_CONTROL_CHARACTER = /[\p{Cc}\p{Cf}]/u;
+
+/**
+ * Render untrusted text without allowing terminal control sequences.
+ * Control and format characters are visibly encoded so distinct input remains
+ * recognizable, while ordinary Unicode text is preserved.
+ */
+export function escapeTerminalText(value, maxLength = 120) {
+  if (typeof value !== 'string') return '';
+
+  const characters = Array.from(value);
+  const escaped = characters.slice(0, maxLength).map(character => {
+    if (!TERMINAL_CONTROL_CHARACTER.test(character)) return character;
+    const codePoint = character.codePointAt(0);
+    return codePoint <= 0xFF
+      ? `\\x${codePoint.toString(16).padStart(2, '0')}`
+      : `\\u{${codePoint.toString(16)}}`;
+  }).join('');
+
+  return characters.length > maxLength ? `${escaped}…` : escaped;
+}
+
+// ─── Provider Call Validation (SOC 2 CC8.1 — Data Integrity) ─────────────────
+
+const MAX_PROVIDER_CALL_TOKENS = 100_000_000;
+const MAX_PROVIDER_CALL_COST = 10_000;
+const MAX_PROVIDER_TOOLS = 1_000;
+
+function isBoundedProviderString(value, maxLength, allowEmpty = false) {
+  return typeof value === 'string' &&
+    (allowEmpty || value.length > 0) &&
+    value.length <= maxLength &&
+    !/[\x00-\x1F\x7F]/.test(value);
+}
+
+/**
+ * Validate the complete normalized shape emitted by provider adapters.
+ * Malformed records are rejected rather than coerced into aggregate data.
+ */
+export function isValidProviderCall(call, expectedProvider) {
+  if (!call || typeof call !== 'object' || Array.isArray(call)) return false;
+  if (!isBoundedProviderString(call.provider, 64) || call.provider !== expectedProvider) return false;
+  if (!isBoundedProviderString(call.model, 200)) return false;
+  if (!isBoundedProviderString(call.timestamp, 100, true)) return false;
+  if (!isBoundedProviderString(call.sessionId, 4_096)) return false;
+  if (!isBoundedProviderString(call.deduplicationKey, 8_192)) return false;
+  if (typeof call.userMessage !== 'string' || call.userMessage.length > 1_000_000) return false;
+  if (call.speed !== 'standard' && call.speed !== 'fast') return false;
+
+  if (!Array.isArray(call.tools) || call.tools.length > MAX_PROVIDER_TOOLS) return false;
+  for (const tool of call.tools) {
+    if (!isBoundedProviderString(tool, 200, true)) return false;
+  }
+
+  const tokenFields = [
+    'inputTokens', 'outputTokens', 'cacheCreationInputTokens',
+    'cacheReadInputTokens', 'cachedInputTokens', 'reasoningTokens',
+    'webSearchRequests',
+  ];
+  for (const field of tokenFields) {
+    if (typeof call[field] !== 'number' || !Number.isFinite(call[field]) ||
+        call[field] < 0 || call[field] > MAX_PROVIDER_CALL_TOKENS) return false;
+  }
+
+  return typeof call.costUSD === 'number' && Number.isFinite(call.costUSD) &&
+    call.costUSD >= 0 && call.costUSD <= MAX_PROVIDER_CALL_COST;
+}
+
+// ─── Token Count Validation ───────────────────────────────────────────────────
 
 /**
  * Validate and clamp token counts to sane ranges.
  * Protects against corrupted session files producing absurd values.
  */
 export function validateTokenCounts(call) {
-  const MAX_TOKENS = 100_000_000;  // 100M tokens per call is absurd
-  const MAX_COST = 10_000;         // $10K per call is absurd
   const numericFields = [
     'inputTokens', 'outputTokens', 'cacheCreationInputTokens',
     'cacheReadInputTokens', 'cachedInputTokens', 'reasoningTokens',
@@ -409,8 +501,8 @@ export function validateTokenCounts(call) {
       auditLog('data_validation_fail', { field, value: call[field], provider: call.provider });
       call[field] = 0;
     }
-    if (call[field] > MAX_TOKENS) {
-      auditLog('data_validation_clamp', { field, value: call[field], max: MAX_TOKENS, provider: call.provider });
+    if (call[field] > MAX_PROVIDER_CALL_TOKENS) {
+      auditLog('data_validation_clamp', { field, value: call[field], max: MAX_PROVIDER_CALL_TOKENS, provider: call.provider });
       call[field] = 0; // Zero out rather than clamp — likely data corruption
     }
   }
@@ -419,8 +511,8 @@ export function validateTokenCounts(call) {
   if (!Number.isFinite(call.costUSD) || call.costUSD < 0) {
     call.costUSD = 0;
   }
-  if (call.costUSD > MAX_COST) {
-    auditLog('data_validation_clamp', { field: 'costUSD', value: call.costUSD, max: MAX_COST, provider: call.provider });
+  if (call.costUSD > MAX_PROVIDER_CALL_COST) {
+    auditLog('data_validation_clamp', { field: 'costUSD', value: call.costUSD, max: MAX_PROVIDER_CALL_COST, provider: call.provider });
     call.costUSD = 0;
   }
 
@@ -455,12 +547,22 @@ export function redactProjectName(name) {
 
 /**
  * Escape CSV values to prevent formula injection.
- * Characters =, +, -, @, \t, \r at the start can trigger Excel/Sheets formulas.
+ * Formula markers after leading whitespace and leading control characters are neutralized.
  */
 export function csvSafe(val) {
   let s = String(val);
   if (/^[\t\r\n]|^\s*[=+\-@]/.test(s)) s = "'" + s;
-  return /[,"\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  return /[,"\t\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+/**
+ * Serialize object rows as formula-safe CSV.
+ * Every header and cell passes through the same escaping boundary.
+ */
+export function serializeCsv(rows) {
+  const head = Object.keys(rows[0] || {}).map(csvSafe).join(',');
+  const body = rows.map(row => Object.values(row).map(csvSafe).join(',')).join('\n');
+  return head + '\n' + body;
 }
 
 // ─── Network Egress Validation (SOC 2 CC6.1) ──────────────────────────────────
@@ -563,7 +665,17 @@ export function auditLog(event, details = {}) {
   try {
     mkdirSync(AUDIT_LOG_DIR, { recursive: true });
     const today = new Date().toISOString().split('T')[0];
-    appendFileSync(join(AUDIT_LOG_DIR, `audit-${today}.jsonl`), line + '\n');
+    const logPath = join(AUDIT_LOG_DIR, `audit-${today}.jsonl`);
+    const record = line + '\n';
+    let currentSize = 0;
+    try {
+      currentSize = statSync(logPath).size;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+    if (currentSize + Buffer.byteLength(record) <= MAX_AUDIT_LOG_SIZE) {
+      appendFileSync(logPath, record);
+    }
   } catch { /* non-critical — stdout logging is the primary channel */ }
 }
 

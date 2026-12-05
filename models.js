@@ -24,6 +24,8 @@ const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/mode
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const WEB_SEARCH_COST = 0.01;
 const MAX_COST_PER_TOKEN = 0.001; // $1 per 1K tokens — upper sanity bound
+const MAX_MODEL_NAME_LENGTH = 200;
+const MAX_USAGE_VALUE = 100_000_000;
 
 /**
  * Validate that a pricing entry has reasonable values.
@@ -373,14 +375,24 @@ export async function loadPricing() {
 }
 
 function getCanonicalName(model) {
+  if (typeof model !== 'string' || model.length === 0 || model.length > MAX_MODEL_NAME_LENGTH) return null;
+  if (/[\x00-\x1F\x7F]/.test(model)) return null;
   return model
     .replace(/@.*$/, '')       // remove @version
     .replace(/-\d{8}$/, '')    // remove -YYYYMMDD date suffix
     .toLowerCase();
 }
 
+/** Exact canonical pricing match; deliberately excludes heuristic prefix matches. */
+export function getExactModelPricing(model) {
+  const canonical = getCanonicalName(model);
+  if (canonical === null) return null;
+  return pricingCache?.get(canonical) ?? (Object.hasOwn(FALLBACK_PRICING, canonical) ? FALLBACK_PRICING[canonical] : null);
+}
+
 export function getModelCosts(model) {
   const canonical = getCanonicalName(model);
+  if (canonical === null) return null;
 
   // 1. Exact match in LiteLLM
   if (pricingCache?.has(canonical)) return pricingCache.get(canonical);
@@ -407,6 +419,11 @@ export function getModelCosts(model) {
  * Calculate cost for a single API call
  */
 export function calculateCost(model, inputTokens, outputTokens, cacheCreationTokens = 0, cacheReadTokens = 0, webSearchRequests = 0, speed = 'standard') {
+  const usageValues = [inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, webSearchRequests];
+  if (usageValues.some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_USAGE_VALUE)) {
+    return 0;
+  }
+
   const costs = getModelCosts(model);
   if (!costs) return 0;
 
@@ -426,6 +443,7 @@ export function calculateCost(model, inputTokens, outputTokens, cacheCreationTok
  */
 export function getShortModelName(model) {
   const canonical = getCanonicalName(model);
+  if (canonical === null) return 'unknown';
   for (const [key, name] of Object.entries(SHORT_MODEL_NAMES)) {
     if (canonical.startsWith(key)) return name;
   }

@@ -13,8 +13,9 @@
  */
 
 // ─── Core Exports ──────────────────────────────────────────────────────────────
-export { loadPricing, getModelCosts, calculateCost, getShortModelName, getContextWindow } from './models.js';
-export { parseAllSessions, getAggregateSummary, getDateRange, invalidateCache } from './parser.js';
+export { loadPricing, getModelCosts, getExactModelPricing, calculateCost, getShortModelName, getContextWindow } from './models.js';
+export { analyzeUsage } from './analytics.js';
+export { parseAllSessions, getAggregateSummary, getDateRange, invalidateCache, summarizeEfficiency } from './parser.js';
 export { getActiveProviders, getProviderNames, discoverAllSessions } from './providers/index.js';
 
 // ─── Budget & Alerts ──────────────────────────────────────────────────────────

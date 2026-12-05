@@ -134,6 +134,9 @@ async function toolGetSummary(args) {
     totalReasoningTokens: formatTokens(summary.totalReasoningTokens),
     totalApiCalls: summary.totalApiCalls,
     projectCount: summary.projectCount,
+    efficiency: summary.efficiency,
+    diagnostics: summary.diagnostics,
+    costDisclaimer: 'API-price equivalent estimates, not invoices or subscription quotas.',
     topModels,
     topProviders,
   };

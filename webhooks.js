@@ -11,15 +11,18 @@
  * Zero npm dependencies — uses only Node.js built-in fetch.
  */
 
-import { readFile, writeFile, mkdir } from 'fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { auditLog } from './security.js';
 
 // ─── Configuration ─────────────────────────────────────────────────────────────
 const AG_DIR = join(homedir(), '.wasted-token-tracker');
 const WEBHOOKS_CONFIG_PATH = join(AG_DIR, 'webhooks.json');
+const CONFIG_DIR_MODE = 0o700;
+const CONFIG_FILE_MODE = 0o600;
 const MAX_RETRIES = 2;
 const TIMEOUT_MS = 10_000;
 
@@ -42,9 +45,21 @@ let webhookConfig = null;
 
 // ─── Config Persistence ────────────────────────────────────────────────────────
 
+async function secureConfigDirectory() {
+  await mkdir(AG_DIR, { recursive: true, mode: CONFIG_DIR_MODE });
+  // mkdir does not change the mode of an existing directory.
+  await chmod(AG_DIR, CONFIG_DIR_MODE);
+}
+
+async function repairWebhookConfigPermissions() {
+  await chmod(AG_DIR, CONFIG_DIR_MODE);
+  await chmod(WEBHOOKS_CONFIG_PATH, CONFIG_FILE_MODE);
+}
+
 export async function loadWebhookConfig() {
   try {
     if (existsSync(WEBHOOKS_CONFIG_PATH)) {
+      await repairWebhookConfigPermissions();
       webhookConfig = JSON.parse(await readFile(WEBHOOKS_CONFIG_PATH, 'utf-8'));
     } else {
       webhookConfig = { ...DEFAULT_CONFIG };
@@ -57,9 +72,24 @@ export async function loadWebhookConfig() {
 
 export async function saveWebhookConfig(config) {
   try {
-    await mkdir(AG_DIR, { recursive: true });
+    await secureConfigDirectory();
     webhookConfig = config;
-    await writeFile(WEBHOOKS_CONFIG_PATH, JSON.stringify(config, null, 2));
+    const tempPath = join(AG_DIR, `.webhooks.json.${process.pid}.${randomUUID()}.tmp`);
+    let tempCreated = false;
+    try {
+      await writeFile(tempPath, JSON.stringify(config, null, 2), {
+        encoding: 'utf-8',
+        flag: 'wx',
+        mode: CONFIG_FILE_MODE,
+      });
+      tempCreated = true;
+      // Enforce the exact mode even when the process has an unusually restrictive umask.
+      await chmod(tempPath, CONFIG_FILE_MODE);
+      await rename(tempPath, WEBHOOKS_CONFIG_PATH);
+      tempCreated = false;
+    } finally {
+      if (tempCreated) await unlink(tempPath).catch(() => {});
+    }
     auditLog('webhooks_config_updated', { count: config.webhooks?.length || 0 });
   } catch (err) {
     auditLog('webhooks_save_error', { error: err.message, level: 'error' });

@@ -206,9 +206,10 @@ function render() {
     metrics: `<div class="grid-4" style="position:relative;">
       <div class="card-drag-handle" title="Drag to reorder">${I.wrench}</div>
       <div class="card">
-        <div class="metric-label">${I.dollar} Total Cost</div>
+        <div class="metric-label">${I.dollar} Estimated API Cost</div>
         <div class="metric-value">${fmtCost(d.totalCostUSD)}</div>
         <div class="metric-sub">${esc(d.period)}${d.totalCostLocal ? ' · ' + esc(d.totalCostLocal.formatted) : ''}</div>
+        <div class="metric-sub">Exact pricing match: ${d.diagnostics?.pricing?.exactMatchCoverage == null ? '—' : (100 * d.diagnostics.pricing.exactMatchCoverage).toFixed(1) + '% of calls'}${d.diagnostics?.pricing?.unmatchedCalls ? ' · ' + fmtNum(d.diagnostics.pricing.unmatchedCalls) + ' unmatched' : ''}</div>
       </div>
       <div class="card">
         <div class="metric-label">${I.coins} Total Tokens</div>
@@ -223,12 +224,13 @@ function render() {
       <div class="card">
         <div class="metric-label">${I.zap} API Calls</div>
         <div class="metric-value">${fmtNum(d.totalApiCalls)}</div>
-        <div class="metric-sub">across ${d.projectCount} project${d.projectCount !== 1 ? 's' : ''}</div>
+        <div class="metric-sub">across ${d.projectCount} project${d.projectCount !== 1 ? 's' : ''} · ${d.efficiency?.averageEstimatedCostPerCallUSD == null ? '—' : fmtCost(d.efficiency.averageEstimatedCostPerCallUSD) + ' / call'}</div>
       </div>
       <div class="card">
         <div class="metric-label">${I.zap} Claude Window</div>
         <div class="metric-value" style="font-size:20px">${esc(billingWin?.resetInFormatted || 'No data')}</div>
         <div class="metric-sub">${billingWin?.isActive ? `${fmtTok(billingWin.tokensUsed)} tok · ${fmtCost(billingWin.costUSD)}` : 'Window inactive'}</div>
+        <div class="metric-sub">Claude cached input share: ${d.efficiency?.claudeCache?.readShare == null ? '—' : (100 * d.efficiency.claudeCache.readShare).toFixed(1) + '%'}</div>
       </div>
       <div class="card">
         <div class="metric-label">${I.monitor} Active IDEs</div>
@@ -372,25 +374,9 @@ function render() {
     });
   });
 
-  // Initialize SortableJS
+  // Initialize repository-owned pointer sorting.
   const widgetContainer = document.getElementById('dashboardWidgets');
-  if (widgetContainer && typeof Sortable !== 'undefined') {
-    Sortable.create(widgetContainer, {
-      handle: '.card-drag-handle',
-      animation: 150,
-      ghostClass: 'sortable-ghost',
-      store: {
-        get: function (sortable) {
-          const order = localStorage.getItem('ag-widget-order');
-          return order ? order.split('|') : [];
-        },
-        set: function (sortable) {
-          const order = sortable.toArray();
-          localStorage.setItem('ag-widget-order', order.join('|'));
-        }
-      }
-    });
-  }
+  if (widgetContainer) initializeWidgetSorting(widgetContainer);
 
   if (chartTimer) clearTimeout(chartTimer);
   chartTimer = setTimeout(() => {
@@ -399,12 +385,97 @@ function render() {
   }, 250);
 }
 
+function initializeWidgetSorting(container) {
+  let dragged = null;
+  let activePointer = null;
+
+  function finishDrag(handle) {
+    if (!dragged) return;
+    const pointerId = activePointer;
+    dragged.classList.remove('sortable-ghost');
+    dragged.removeAttribute('aria-grabbed');
+    const order = [...container.children].map(widget => widget.dataset.id);
+    localStorage.setItem('ag-widget-order', order.join('|'));
+    dragged = null;
+    activePointer = null;
+    if (pointerId !== null && handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+  }
+
+  for (const widget of container.querySelectorAll('.widget')) {
+    const handle = widget.querySelector('.card-drag-handle');
+    if (!handle) continue;
+
+    handle.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      dragged = widget;
+      activePointer = event.pointerId;
+      widget.classList.add('sortable-ghost');
+      widget.setAttribute('aria-grabbed', 'true');
+      handle.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+    });
+
+    handle.addEventListener('pointermove', event => {
+      if (!dragged || event.pointerId !== activePointer) return;
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.widget');
+      if (!target || target === dragged || target.parentElement !== container) return;
+      const bounds = target.getBoundingClientRect();
+      const before = event.clientY < bounds.top + bounds.height / 2;
+      container.insertBefore(dragged, before ? target : target.nextSibling);
+    });
+
+    handle.addEventListener('pointerup', () => finishDrag(handle));
+    handle.addEventListener('pointercancel', () => finishDrag(handle));
+  }
+}
+
 // ─── Cost Trend Chart ───────────────────────────────────────────────────────────
 let trendChart = null;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgElement(name, attributes = {}, text = '') {
+  const element = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+  if (text) element.textContent = text;
+  return element;
+}
+
+function createSvgChart(dom, width, height) {
+  const svg = svgElement('svg', {
+    viewBox: `0 0 ${width} ${height}`,
+    width: '100%',
+    height: '100%',
+    role: 'img',
+  });
+  dom.replaceChildren(svg);
+  return {
+    svg,
+    resize() {}, // The SVG viewBox scales with its container.
+    dispose() { if (svg.parentNode === dom) dom.replaceChildren(); },
+  };
+}
+
+function appendTitle(element, text) {
+  element.appendChild(svgElement('title', {}, text));
+  return element;
+}
+
+function parseDashboardDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function calendarPosition(date) {
+  const start = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const dayOfYear = Math.floor((date - start) / 86400000);
+  return { week: Math.floor((dayOfYear + start.getUTCDay()) / 7), day: date.getUTCDay() };
+}
 
 async function renderTrendChart() {
   const dom = document.getElementById('trendChart');
-  if (!dom || typeof echarts === 'undefined') return;
+  if (!dom) return;
 
   // Self-load trends data if not available
   if (!trendsData?.timeseries?.length) {
@@ -418,66 +489,52 @@ async function renderTrendChart() {
   if (!document.body.contains(dom)) return;
 
   if (trendChart) { try { trendChart.dispose(); } catch(e) { /* stale ref */ } }
-  trendChart = echarts.init(dom);
 
   const ts = trendsData.timeseries;
   const dates = ts.map(t => t.date);
   const costs = ts.map(t => Math.round(t.cost * 100) / 100);
   const cumulative = ts.map(t => Math.round(t.cumulativeCost * 100) / 100);
+  const width = 800, height = 220, left = 48, right = 16, top = 28, bottom = 28;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const maxCost = Math.max(...costs, 0.01);
+  const maxCumulative = Math.max(...cumulative, 0.01);
+  trendChart = createSvgChart(dom, width, height);
+  const { svg } = trendChart;
+  svg.setAttribute('aria-label', 'Daily and cumulative cost trend');
 
-  trendChart.setOption({
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: 'hsl(240 10% 8%)',
-      borderColor: 'hsl(240 3.7% 20%)',
-      textStyle: { color: '#e4e4e7', fontSize: 12 },
-      formatter: params => {
-        const date = params[0].axisValue;
-        const lines = params.map(p => `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${p.color};margin-right:6px"></span>${p.seriesName}: $${p.value.toFixed(2)}`);
-        return `<strong>${date}</strong><br>${lines.join('<br>')}`;
-      },
-    },
-    legend: {
-      data: ['Daily Cost', 'Cumulative'],
-      textStyle: { color: '#a1a1aa', fontSize: 11 },
-      top: 0, right: 0,
-    },
-    grid: { left: 50, right: 16, top: 30, bottom: 24 },
-    xAxis: {
-      type: 'category', data: dates,
-      axisLabel: { color: '#71717a', fontSize: 10, rotate: dates.length > 14 ? 45 : 0 },
-      axisLine: { lineStyle: { color: '#27272a' } },
-      splitLine: { show: false },
-    },
-    yAxis: [
-      {
-        type: 'value', name: '',
-        axisLabel: { color: '#71717a', fontSize: 10, formatter: v => '$' + v.toFixed(v < 1 ? 2 : 0) },
-        axisLine: { show: false },
-        splitLine: { lineStyle: { color: '#1e1e24' } },
-      },
-      {
-        type: 'value', name: '',
-        axisLabel: { color: '#71717a', fontSize: 10, formatter: v => '$' + v.toFixed(0) },
-        axisLine: { show: false },
-        splitLine: { show: false },
-      },
-    ],
-    series: [
-      {
-        name: 'Daily Cost', type: 'bar', data: costs,
-        itemStyle: { color: 'hsl(217, 91%, 60%)', borderRadius: [3, 3, 0, 0] },
-        barMaxWidth: 24,
-      },
-      {
-        name: 'Cumulative', type: 'line', data: cumulative, yAxisIndex: 1,
-        smooth: true, symbol: 'none', lineStyle: { color: 'hsl(142, 76%, 46%)', width: 2 },
-        areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: 'hsla(142, 76%, 46%, 0.15)' }, { offset: 1, color: 'hsla(142, 76%, 46%, 0)' }] } },
-      },
-    ],
+  for (let step = 0; step <= 4; step++) {
+    const y = top + (plotHeight * step / 4);
+    svg.appendChild(svgElement('line', { x1: left, y1: y, x2: width - right, y2: y, stroke: '#27272a' }));
+    const value = maxCost * (1 - step / 4);
+    svg.appendChild(svgElement('text', { x: left - 6, y: y + 4, fill: '#71717a', 'font-size': 10, 'text-anchor': 'end' }, `$${value.toFixed(value < 1 ? 2 : 0)}`));
+  }
+
+  const slot = plotWidth / costs.length;
+  const barWidth = Math.min(24, Math.max(2, slot * 0.65));
+  costs.forEach((cost, index) => {
+    const barHeight = cost / maxCost * plotHeight;
+    const x = left + index * slot + (slot - barWidth) / 2;
+    const bar = svgElement('rect', { x, y: top + plotHeight - barHeight, width: barWidth, height: barHeight, rx: 2, fill: '#3b82f6' });
+    svg.appendChild(appendTitle(bar, `${dates[index]}: $${cost.toFixed(2)}`));
   });
 
+  const linePoints = cumulative.map((value, index) => {
+    const x = left + index * slot + slot / 2;
+    const y = top + plotHeight - value / maxCumulative * plotHeight;
+    return `${x},${y}`;
+  }).join(' ');
+  svg.appendChild(svgElement('polyline', { points: linePoints, fill: 'none', stroke: '#10b981', 'stroke-width': 2 }));
 
+  const labelStep = Math.max(1, Math.ceil(dates.length / 8));
+  dates.forEach((date, index) => {
+    if (index % labelStep !== 0 && index !== dates.length - 1) return;
+    svg.appendChild(svgElement('text', { x: left + index * slot + slot / 2, y: height - 8, fill: '#71717a', 'font-size': 10, 'text-anchor': 'middle' }, String(date).slice(5)));
+  });
+  svg.appendChild(svgElement('circle', { cx: width - 178, cy: 10, r: 4, fill: '#3b82f6' }));
+  svg.appendChild(svgElement('text', { x: width - 168, y: 14, fill: '#a1a1aa', 'font-size': 11 }, 'Daily Cost'));
+  svg.appendChild(svgElement('circle', { cx: width - 82, cy: 10, r: 4, fill: '#10b981' }));
+  svg.appendChild(svgElement('text', { x: width - 72, y: 14, fill: '#a1a1aa', 'font-size': 11 }, 'Cumulative'));
 }
 
 // ─── Heatmap / 3D Charts ────────────────────────────────────────────────────────
@@ -488,68 +545,58 @@ function renderCharts(ts) {
   if (!ts || ts.length === 0) return;
   const dom2d = document.getElementById('heatmap2d');
   const dom3d = document.getElementById('graph3d');
-  if (!dom2d || !dom3d || typeof echarts === 'undefined') return;
+  if (!dom2d || !dom3d) return;
 
   if (heatmapChart) heatmapChart.dispose();
   if (skylineChart) skylineChart.dispose();
 
-  heatmapChart = echarts.init(dom2d);
-  skylineChart = echarts.init(dom3d);
+  const points = ts.map(([date, value]) => ({ label: date, date: parseDashboardDate(date), value: Number(value) || 0 })).filter(point => point.date);
+  if (!points.length) return;
+  const maxVal = Math.max(...points.map(point => point.value), 1);
+  const year = points[points.length - 1].date.getUTCFullYear();
+  const values = new Map(points.filter(point => point.date.getUTCFullYear() === year).map(point => [point.label, point.value]));
 
-  let maxVal = 0;
-  ts.forEach(item => { if (item[1] > maxVal) maxVal = item[1]; });
-
-  const lastDate = ts[ts.length - 1][0];
-  const year = lastDate.split('-')[0];
-
-  heatmapChart.setOption({
-    tooltip: { position: 'top', formatter: p => `${p.data[0]}: ${fmtTok(p.data[1])} tokens` },
-    visualMap: { min: 0, max: maxVal, show: false, inRange: { color: ['#18181b', '#10b981'] } },
-    calendar: {
-      top: 20, right: 10, left: 30, bottom: 20,
-      range: year,
-      cellSize: ['auto', 16],
-      itemStyle: { color: '#27272a', borderWidth: 3, borderColor: '#09090b', borderRadius: 2 },
-      splitLine: { show: false }, yearLabel: { show: false },
-      dayLabel: { color: '#a1a1aa', nameMap: 'EN' },
-      monthLabel: { color: '#a1a1aa', nameMap: 'EN' }
-    },
-    series: { type: 'heatmap', coordinateSystem: 'calendar', data: ts }
+  heatmapChart = createSvgChart(dom2d, 800, 180);
+  heatmapChart.svg.setAttribute('aria-label', `Daily token heatmap for ${year}`);
+  const heatSvg = heatmapChart.svg;
+  const cell = 11, gap = 2, heatLeft = 42, heatTop = 25;
+  const start = new Date(Date.UTC(year, 0, 1));
+  const end = new Date(Date.UTC(year + 1, 0, 1));
+  for (let date = new Date(start); date < end; date.setUTCDate(date.getUTCDate() + 1)) {
+    const label = date.toISOString().slice(0, 10);
+    const value = values.get(label) || 0;
+    const { week, day } = calendarPosition(date);
+    const intensity = value / maxVal;
+    const fill = value ? `hsl(160 70% ${Math.round(18 + intensity * 34)}%)` : '#27272a';
+    const rect = svgElement('rect', { x: heatLeft + week * (cell + gap), y: heatTop + day * (cell + gap), width: cell, height: cell, rx: 2, fill });
+    heatSvg.appendChild(appendTitle(rect, `${label}: ${fmtTok(value)} tokens`));
+    if (date.getUTCDate() === 1) {
+      heatSvg.appendChild(svgElement('text', { x: heatLeft + week * (cell + gap), y: 14, fill: '#a1a1aa', 'font-size': 10 }, date.toLocaleString('en', { month: 'short', timeZone: 'UTC' })));
+    }
+  }
+  [['Mon', 1], ['Wed', 3], ['Fri', 5]].forEach(([label, day]) => {
+    heatSvg.appendChild(svgElement('text', { x: heatLeft - 8, y: heatTop + Number(day) * (cell + gap) + 9, fill: '#a1a1aa', 'font-size': 10, 'text-anchor': 'end' }, label));
   });
 
-  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const weeks = [];
-  for (let i = 0; i < 53; i++) weeks.push(`W${i}`);
-
-  const data3d = [];
-  ts.forEach(item => {
-    const d = new Date(item[0]);
-    const start = new Date(d.getFullYear(), 0, 1);
-    const w = Math.floor((((d - start) / 86400000) + start.getDay() + 1) / 7);
-    const wStr = weeks[w] || ('W' + w);
-    const dStr = days[d.getDay()];
-    data3d.push([wStr, dStr, item[1]]);
+  skylineChart = createSvgChart(dom3d, 800, 250);
+  skylineChart.svg.setAttribute('aria-label', `Three-dimensional token skyline for ${year}`);
+  const skySvg = skylineChart.svg;
+  for (let week = 0; week <= 52; week += 8) {
+    skySvg.appendChild(svgElement('text', { x: 45 + week * 13, y: 242, fill: '#71717a', 'font-size': 10, 'text-anchor': 'middle' }, `W${week + 1}`));
+  }
+  points.filter(point => point.date.getUTCFullYear() === year).forEach(point => {
+    const { week, day } = calendarPosition(point.date);
+    const x = 40 + week * 13 + day * 2.4;
+    const base = 220 - day * 5;
+    const barHeight = Math.max(2, point.value / maxVal * 120);
+    const y = base - barHeight;
+    const lightness = Math.round(28 + point.value / maxVal * 34);
+    const group = svgElement('g');
+    group.appendChild(svgElement('rect', { x, y, width: 8, height: barHeight, fill: `hsl(270 70% ${lightness}%)` }));
+    group.appendChild(svgElement('polygon', { points: `${x},${y} ${x + 4},${y - 3} ${x + 12},${y - 3} ${x + 8},${y}`, fill: `hsl(270 75% ${Math.min(75, lightness + 12)}%)` }));
+    group.appendChild(svgElement('polygon', { points: `${x + 8},${y} ${x + 12},${y - 3} ${x + 12},${base - 3} ${x + 8},${base}`, fill: `hsl(270 65% ${Math.max(18, lightness - 10)}%)` }));
+    skySvg.appendChild(appendTitle(group, `${point.label}: ${fmtTok(point.value)} tokens`));
   });
-
-  skylineChart.setOption({
-    tooltip: {},
-    visualMap: { min: 0, max: maxVal, show: false, inRange: { color: ['#27272a', '#a855f7'] } },
-    xAxis3D: { type: 'category', data: weeks, name: '' },
-    yAxis3D: { type: 'category', data: days, name: '' },
-    zAxis3D: { type: 'value', name: '' },
-    grid3D: {
-      boxWidth: 200, boxDepth: 40, boxHeight: 40,
-      viewControl: { alpha: 40, beta: 20, distance: 250 },
-      axisLine: { lineStyle: { color: '#3f3f46' } },
-      axisLabel: { textStyle: { color: '#a1a1aa', fontSize: 10 } },
-      splitLine: { lineStyle: { color: '#27272a' } },
-      axisPointer: { show: false },
-      light: { main: { intensity: 1.2, shadow: false }, ambient: { intensity: 0.8, color: '#ffffff' } }
-    },
-    series: [{ type: 'bar3D', data: data3d, shading: 'color', label: { show: false } }]
-  });
-
-
 }
 
 // ─── Export (fetch + blob for auth-safe download) ────────────────────────────────

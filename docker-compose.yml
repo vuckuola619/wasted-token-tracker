@@ -23,16 +23,16 @@ services:
 
       # AI coding tool session directories (read-only)
       # Uncomment the ones you use:
-      - ${HOME}/.gemini:${HOME}/.gemini:ro                  # Antigravity
-      # - ${HOME}/.claude:${HOME}/.claude:ro                # Claude Code
-      # - ${HOME}/.codex:${HOME}/.codex:ro                  # Codex CLI
-      # - ${HOME}/.cursor:${HOME}/.cursor:ro                # Cursor
-      # - ${HOME}/.codeium:${HOME}/.codeium:ro              # Windsurf
-      # - ${HOME}/.cline:${HOME}/.cline:ro                  # Cline
-      # - ${HOME}/.continue:${HOME}/.continue:ro            # Continue.dev
-      # - ${HOME}/.aider:${HOME}/.aider:ro                  # Aider
+      - ${HOME}/.gemini:/home/agtoken/.gemini:ro                  # Antigravity
+      # - ${HOME}/.claude:/home/agtoken/.claude:ro                # Claude Code
+      # - ${HOME}/.codex:/home/agtoken/.codex:ro                  # Codex CLI
+      # - ${HOME}/.cursor:/home/agtoken/.cursor:ro                # Cursor
+      # - ${HOME}/.codeium:/home/agtoken/.codeium:ro              # Windsurf
+      # - ${HOME}/.cline:/home/agtoken/.cline:ro                  # Cline
+      # - ${HOME}/.continue:/home/agtoken/.continue:ro            # Continue.dev
+      # - ${HOME}/.aider:/home/agtoken/.aider:ro                  # Aider
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3777/api/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3777/api/live"]
       interval: 30s
       timeout: 5s
       retries: 3

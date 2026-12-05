@@ -10,10 +10,11 @@
  *   ~/.codeium/
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function getWindsurfDirs() {
   const dirs = [];
@@ -57,25 +58,27 @@ export const windsurf = {
     return map[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('windsurf');
     const sources = [];
     const dirs = getWindsurfDirs();
 
     for (const dir of dirs) {
       try {
-        await scanDirForSessions(dir, sources, 0);
+        await scanDirForSessions(dir, sources, 0, budget);
       } catch {}
     }
 
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('windsurf');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         // Try JSONL first
@@ -92,9 +95,9 @@ export const windsurf = {
   },
 };
 
-async function scanDirForSessions(dir, sources, depth) {
+async function scanDirForSessions(dir, sources, depth, budget) {
   if (depth > 5) return;
-  const entries = await readdir(dir).catch(() => []);
+  const entries = await boundedReaddir(dir, budget).catch(() => []);
   for (const entry of entries) {
     if (entry === 'node_modules' || entry === '.git') continue;
     const full = join(dir, entry);
@@ -103,7 +106,7 @@ async function scanDirForSessions(dir, sources, depth) {
     if (s.isFile() && (entry.endsWith('.jsonl') || entry.endsWith('.json'))) {
       sources.push({ path: full, project: basename(dir), provider: 'windsurf' });
     } else if (s.isDirectory()) {
-      await scanDirForSessions(full, sources, depth + 1);
+      await scanDirForSessions(full, sources, depth + 1, budget);
     }
   }
 }

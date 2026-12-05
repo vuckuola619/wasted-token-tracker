@@ -11,10 +11,11 @@
  * Aider also logs token usage per-request in its analytics.
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function getAiderDirs() {
   return [
@@ -37,12 +38,13 @@ export const aider = {
     return map[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('aider');
     const sources = [];
 
     for (const dir of getAiderDirs()) {
       try {
-        const entries = await readdir(dir);
+        const entries = await boundedReaddir(dir, budget);
         for (const entry of entries) {
           if (entry.endsWith('.jsonl') || entry.endsWith('.json')) {
             const full = join(dir, entry);
@@ -58,12 +60,13 @@ export const aider = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('aider');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         const lines = content.split('\n').filter(l => l.trim());

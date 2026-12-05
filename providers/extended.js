@@ -9,10 +9,10 @@
  * path support and proper schema parsing.
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function createJsonProvider(id, name, pathsResolver) {
   return {
@@ -22,12 +22,13 @@ function createJsonProvider(id, name, pathsResolver) {
     modelDisplayName(model) { return model; },
     toolDisplayName(rawTool) { return rawTool; },
 
-    async discoverSessions() {
+    async discoverSessions(suppliedBudget) {
+      const budget = suppliedBudget ?? createProviderBudget(id);
       const sources = [];
       const dirs = pathsResolver();
       for (const dir of dirs) {
         try {
-          const files = await readdir(dir, { recursive: true }).catch(() => []);
+          const files = await boundedReaddir(dir, budget, { recursive: true }).catch(() => []);
           for (const file of files) {
             if (file.endsWith('.json') || file.endsWith('.jsonl')) {
               sources.push({ path: join(dir, file), project: 'global', provider: id });
@@ -38,11 +39,12 @@ function createJsonProvider(id, name, pathsResolver) {
       return sources;
     },
 
-    createSessionParser(source, seenKeys) {
+    createSessionParser(source, seenKeys, suppliedBudget) {
+      const budget = suppliedBudget ?? createProviderBudget(id);
       return {
         async *parse() {
           let content;
-          try { content = await readFile(source.path, 'utf-8'); } catch { return; }
+          try { content = await readSessionText(source.path, budget); } catch { return; }
 
           const lines = content.split('\n').filter(Boolean);
           for (const line of lines) {
