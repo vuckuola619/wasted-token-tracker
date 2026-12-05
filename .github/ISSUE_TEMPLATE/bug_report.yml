@@ -1,0 +1,22 @@
+name: Bug report
+description: Report a reproducible problem using sanitized data
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Use synthetic fixtures; never paste prompts, credentials, raw session logs or private paths.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, Node.js version, tracker version and provider
+    validations:
+      required: true

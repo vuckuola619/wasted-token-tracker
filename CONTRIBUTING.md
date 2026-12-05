@@ -12,8 +12,8 @@ The most impactful contribution is adding support for a new AI coding tool. Foll
    - `displayName` — human-readable name for the dashboard
    - `modelDisplayName(model)` — convert raw model IDs to display names
    - `toolDisplayName(rawTool)` — convert raw tool names to display names
-   - `discoverSessions()` — locate session files on disk, return `SessionSource[]`
-   - `createSessionParser(source, seenKeys)` — return a parser with an async generator
+   - `discoverSessions(budget)` — locate session files with the shared ingestion budget, return `SessionSource[]`
+   - `createSessionParser(source, seenKeys, budget)` — return a parser with an async generator
 3. **Register it** in `providers/index.js`
 4. **Test** by running `node server.js` and verifying data appears on the dashboard
 
@@ -31,7 +31,7 @@ When filing an issue, include:
 - Node.js version (`node --version`)
 - Operating system and version
 - Which AI coding tools are installed
-- Console output from `node server.js`
+- Sanitized console output or a synthetic fixture; never include bearer tokens, webhook URLs, raw prompts or private project paths
 
 ## Code Style
 
@@ -98,3 +98,7 @@ When adding new features, create a new module file rather than extending `server
 ---
 
 Thank you for helping improve AI coding cost visibility for everyone.
+
+## Verification and SDK contributions
+
+Run `npm run lint`, `npm test`, `npm run test:package` and `npm run benchmark`. See [SDK quickstart](docs/SDK_QUICKSTART.md) and [release gates](docs/RELEASE_CHECKLIST.md). Use bounded ingestion helpers for provider discovery and reads; do not silently swallow ingestion-limit errors. Supply small synthetic test fixtures and explain token accounting semantics. Performance claims should include reproducible results and their measurement scope.
