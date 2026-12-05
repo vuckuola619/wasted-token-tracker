@@ -1,0 +1,22 @@
+name: Provider integration request
+description: Propose a new AI coding tool integration
+body:
+  - type: input
+    id: provider
+    attributes:
+      label: Provider name and public documentation URL
+    validations:
+      required: true
+  - type: textarea
+    id: schema
+    attributes:
+      label: Usage record format and token accounting semantics
+      description: Link public docs or describe a synthetic sample. Do not share private logs or secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: usecase
+    attributes:
+      label: Developer use case and expected behavior
+    validations:
+      required: true

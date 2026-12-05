@@ -1,0 +1,36 @@
+name: Release evidence
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Create synthetic benchmark evidence
+        run: |
+          mkdir -p artifacts
+          node scripts/benchmark.mjs > artifacts/analytics-benchmark.json
+          cat artifacts/analytics-benchmark.json
+      - name: Generate root npm CycloneDX SBOM
+        run: |
+          npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund
+          npm sbom --package-lock-only --omit=dev --sbom-format=cyclonedx > artifacts/npm-sbom.cdx.json
+          node --input-type=module -e "import fs from 'node:fs'; import assert from 'node:assert/strict'; const x=JSON.parse(fs.readFileSync('artifacts/npm-sbom.cdx.json','utf8')); assert.equal(x.bomFormat,'CycloneDX'); assert.equal(x.metadata.component.name,'wasted-token-tracker'); console.log('Root SBOM validated');"
+      - name: Upload evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-evidence
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30

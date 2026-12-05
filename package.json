@@ -27,7 +27,8 @@
     "lint": "node --check server.js && node --check models.js && node --check parser.js && node --check security.js && node --check budget.js && node --check webhooks.js && node --check currency.js && node --check analytics.js && node --check index.js && node --check public/app.js && node --check cli.js && node --check mcp.js && node --check providers/ingestion.js",
     "docker:build": "docker build -t wasted-token-tracker .",
     "docker:run": "docker compose up -d",
-    "test:package": "node scripts/check-package.mjs"
+    "test:package": "node scripts/check-package.mjs",
+    "benchmark": "node scripts/benchmark.mjs"
   },
   "keywords": [
     "ai-coding",
