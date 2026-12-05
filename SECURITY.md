@@ -23,9 +23,9 @@ Wasted Token Tracker is designed with **security-by-default** principles:
 
 ### Authentication
 - **Bearer Token Auth** -- Auto-generated 32-byte hex token, persisted at `~/.wasted-token-tracker/auth-secret`
-- **Localhost mode** -- Authentication is optional only on loopback bindings. Host and origin checks protect against cross-site access and DNS rebinding.
-- **Environment Override** -- Set `WASTED_TOKEN_AUTH=required` for mandatory auth on all bindings
-- **Credential handling** -- Bearer tokens are never included in served HTML or accepted in URLs. Required-mode dashboard users supply the token themselves.
+- **Mandatory API auth** -- Every API except `/api/health` requires authentication, including on loopback bindings shared by multiple OS users.
+- **Host and origin checks** -- Browser requests are additionally protected against cross-site access and DNS rebinding.
+- **Credential handling** -- Bearer tokens are never included in served HTML or accepted in URLs. Dashboard users supply the token themselves.
 
 ### Network Security
 - **Single Egress Point** -- Only fetches LiteLLM pricing from `raw.githubusercontent.com` and ECB exchange rates from `api.frankfurter.dev`
@@ -47,7 +47,7 @@ Wasted Token Tracker is designed with **security-by-default** principles:
 All responses include:
 - `X-Content-Type-Options: nosniff`
 - `X-Frame-Options: DENY`
-- `Content-Security-Policy` (strict policy: script-src 'self' cdn.jsdelivr.net)
+- `Content-Security-Policy` (strict policy: `script-src 'self'`; no third-party active code)
 - `Referrer-Policy: no-referrer`
 - `Permissions-Policy` (all features disabled)
 - `Cache-Control: no-store` (API responses)
@@ -56,7 +56,7 @@ All responses include:
 - **HMAC-Chained Audit Logging** -- Every log entry is hash-chained with SHA-256 for tamper evidence
 - **Log Rotation** -- Daily rotation with 7-day retention
 - **No PII in Logs** -- Paths sanitized (home dir replaced with `~`), no IP addresses stored
-- **Health Check** -- `/api/health` reports system status and watcher state
+- **Health Checks** -- `/api/live` exposes only constant liveness; `/api/health` reports authenticated system and watcher state
 - **Graceful Shutdown** -- SIGTERM/SIGINT triggers orderly resource cleanup
 
 ## Reporting a Vulnerability

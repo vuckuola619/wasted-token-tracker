@@ -47,7 +47,7 @@ cd wasted-token-tracker
 node server.js
 ```
 
-Open [http://localhost:3777](http://localhost:3777) in your browser. The server auto-discovers installed AI tools and begins parsing session data immediately.
+Open [http://localhost:3777](http://localhost:3777) in your browser, then enter the token from `~/.wasted-token-tracker/auth-secret`. The server auto-discovers installed AI tools and begins parsing session data immediately.
 
 > **Requirements:** Node.js 18+ (ES modules, native `fetch`). No `npm install` required — the entire project runs on Node.js built-in modules only.
 
@@ -104,15 +104,15 @@ npm start
 ### Export
 Download usage data as CSV or JSON via the dashboard or API:
 ```bash
-curl http://localhost:3777/api/export?period=week&format=csv
-curl http://localhost:3777/api/export?period=month&format=json
+curl -H "Authorization: Bearer <token>" "http://localhost:3777/api/export?period=week&format=csv"
+curl -H "Authorization: Bearer <token>" "http://localhost:3777/api/export?period=month&format=json"
 ```
 
 ### Privacy
 All data stays on your machine. The only external request is fetching model pricing from a public GitHub JSON file. No telemetry, no tracking, no API keys required. See [SECURITY.md](SECURITY.md) for the full threat model.
 
 ### Zero Dependencies
-No `npm install`. No `node_modules`. The server uses only Node.js built-in modules (`http`, `fs`, `path`, `os`, `crypto`). The dashboard is a single HTML file with ECharts (CDN) for visualizations.
+No `npm install`. No `node_modules`. The server uses only Node.js built-in modules (`http`, `fs`, `path`, `os`, `crypto`). Dashboard visualizations and widget reordering are implemented in the repository-owned `public/app.js`.
 
 ### Historical Cost Trends
 Interactive bar+line chart showing daily or weekly cost history with cumulative spending overlay. Toggle granularity and compare spending patterns over any time period.
@@ -306,7 +306,8 @@ API responses are JSON unless an export or event stream is requested. Browser ac
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/health` | GET | Server status, version, uptime |
+| `/api/live` | GET | Constant unauthenticated liveness status |
+| `/api/health` | GET | Authenticated server status, version, uptime, and watcher diagnostics when auth is required |
 | `/api/providers` | GET | Registered and active providers with session counts |
 | `/api/summary` | GET | Aggregate stats for a period (`today`, `week`, `30days`, `month`, `all`) |
 | `/api/projects` | GET | Per-project breakdown with model and tool details |
@@ -388,17 +389,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for complete guidelines.
 |----------|---------|-------------|
 | `PORT` | `3777` | HTTP server port |
 | `WASTED_TOKEN_HOST` | `127.0.0.1` | Bind address |
-| `WASTED_TOKEN_AUTH` | — | Set to `required` to enforce Bearer token auth |
-| `WASTED_TOKEN_NO_AUTH` | — | Deprecated; non-loopback bindings and explicit required mode always enforce authentication |
+| `WASTED_TOKEN_AUTH` | — | Deprecated; Bearer token authentication is always required for non-health APIs |
+| `WASTED_TOKEN_NO_AUTH` | — | Deprecated; authentication cannot be disabled on any network binding |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code configuration directory |
 | `CODEX_HOME` | `~/.codex` | Codex CLI home directory |
 | `ANTIGRAVITY_DIR` | `~/.gemini/antigravity` | Antigravity data directory |
 
 ```bash
-PORT=8080 WASTED_TOKEN_AUTH=required node server.js
+PORT=8080 node server.js
 ```
 
-When authentication is required, retrieve the token from `~/.wasted-token-tracker/auth-secret` and enter it in the dashboard prompt or send an `Authorization: Bearer` header. Credentials are not served in page HTML or accepted in URLs. The authenticated dashboard polls every 30 seconds instead of using native EventSource. Cross-origin desktop overlays need to be updated to use a trusted integration; the existing file-origin overlays are not compatible with this hardening. Docker publishes to loopback by default. Use HTTPS via a trusted reverse proxy for remote access.
+Authentication is required for every API except `/api/health`, including on loopback. Retrieve the token from `~/.wasted-token-tracker/auth-secret` and enter it in the dashboard prompt or send an `Authorization: Bearer` header. Credentials are not served in page HTML or accepted in URLs. The authenticated dashboard polls every 30 seconds instead of using native EventSource. Cross-origin desktop overlays need to be updated to use a trusted integration; the existing file-origin overlays are not compatible with this hardening. Docker publishes to loopback by default. Use HTTPS via a trusted reverse proxy for remote access.
 
 ---
 
@@ -490,3 +491,8 @@ The highest-impact contribution is **adding a new provider**. If you use an AI c
 <p align="center">
   <sub>Built by <a href="https://github.com/vuckuola619">vuckuola619</a></sub>
 </p>
+
+
+### Usage-derived efficiency indicators
+
+The summary API includes `efficiency.averageEstimatedCostPerCallUSD`, `inputOutputTokenRatio`, and `claudeCache.readShare` (Claude cache reads divided by uncached input + cache writes + cache reads). No data yields `null`, not a fabricated efficiency score. The dashboard shows estimated API cost per call and Claude cache read share. API-price estimates are not invoices, subscription charges, or quota measurements. Cross-provider token accounting can differ; the aggregate input/output ratio is descriptive, not a universal efficiency rating.

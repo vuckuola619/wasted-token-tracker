@@ -9,9 +9,44 @@
 # Stage 1: Build context (copy + validate)
 FROM node:22-alpine AS builder
 WORKDIR /app
-COPY package.json ./
+COPY package.json \
+    billing-window.js \
+    budget.js \
+    cli.js \
+    currency.js \
+    index.js \
+    mcp.js \
+    models.js \
+    parser.js \
+    security.js \
+    server.js \
+    sql_scanner.js \
+    watcher.js \
+    webhooks.js \
+    ./
+COPY providers/aider.js \
+    providers/amp.js \
+    providers/antigravity.js \
+    providers/claude.js \
+    providers/cline.js \
+    providers/codex.js \
+    providers/continuedev.js \
+    providers/copilot.js \
+    providers/cursor.js \
+    providers/extended.js \
+    providers/geminicli.js \
+    providers/index.js \
+    providers/roocode.js \
+    providers/sqlite_providers.js \
+    providers/types.js \
+    providers/windsurf.js \
+    providers/zed.js \
+    ./providers/
+COPY public/app.js \
+    public/index.html \
+    public/screenshot.png \
+    ./public/
 # No npm install needed — zero dependencies!
-COPY . .
 # Validate syntax of all JS files
 RUN node --check server.js \
     && node --check models.js \
@@ -41,7 +76,24 @@ RUN addgroup -g 1001 agtoken && \
 WORKDIR /app
 
 # Copy application files
-COPY --from=builder --chown=agtoken:agtoken /app/ ./
+COPY --from=builder --chown=agtoken:agtoken \
+    /app/package.json \
+    /app/billing-window.js \
+    /app/budget.js \
+    /app/cli.js \
+    /app/currency.js \
+    /app/index.js \
+    /app/mcp.js \
+    /app/models.js \
+    /app/parser.js \
+    /app/security.js \
+    /app/server.js \
+    /app/sql_scanner.js \
+    /app/watcher.js \
+    /app/webhooks.js \
+    ./
+COPY --from=builder --chown=agtoken:agtoken /app/providers/ ./providers/
+COPY --from=builder --chown=agtoken:agtoken /app/public/ ./public/
 
 # Create config directory
 RUN mkdir -p /home/agtoken/.ag-code-token && \
@@ -62,7 +114,7 @@ EXPOSE 3777
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:3777/api/health || exit 1
+  CMD wget --no-verbose --tries=1 --spider http://localhost:3777/api/live || exit 1
 
 # Volumes for persistent data
 VOLUME ["/home/agtoken/.ag-code-token"]
