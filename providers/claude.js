@@ -11,10 +11,11 @@
  * Deduplication by API message ID.
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 const SHORT_NAMES = {
   'claude-opus-4-6': 'Opus 4.6',
@@ -44,18 +45,18 @@ function getDesktopSessionsDir() {
   return join(homedir(), '.config', 'Claude', 'local-agent-mode-sessions');
 }
 
-async function findDesktopProjectDirs(base) {
+async function findDesktopProjectDirs(base, budget) {
   const results = [];
   async function walk(dir, depth) {
     if (depth > 8) return;
-    const entries = await readdir(dir).catch(() => []);
+    const entries = await boundedReaddir(dir, budget).catch(() => []);
     for (const entry of entries) {
       if (entry === 'node_modules' || entry === '.git') continue;
       const full = join(dir, entry);
       const s = await stat(full).catch(() => null);
       if (!s?.isDirectory()) continue;
       if (entry === 'projects') {
-        const projectDirs = await readdir(full).catch(() => []);
+        const projectDirs = await boundedReaddir(full, budget).catch(() => []);
         for (const pd of projectDirs) {
           const pdFull = join(full, pd);
           const pdStat = await stat(pdFull).catch(() => null);
@@ -107,13 +108,14 @@ export const claude = {
     return rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('claude');
     const sources = [];
 
     // CLI sessions
     const projectsDir = getProjectsDir();
     try {
-      const entries = await readdir(projectsDir);
+      const entries = await boundedReaddir(projectsDir, budget);
       for (const dirName of entries) {
         const dirPath = join(projectsDir, dirName);
         const dirStat = await stat(dirPath).catch(() => null);
@@ -124,7 +126,7 @@ export const claude = {
     } catch {}
 
     // Desktop sessions
-    const desktopDirs = await findDesktopProjectDirs(getDesktopSessionsDir());
+    const desktopDirs = await findDesktopProjectDirs(getDesktopSessionsDir(), budget);
     for (const dirPath of desktopDirs) {
       sources.push({ path: dirPath, project: basename(dirPath), provider: 'claude' });
     }
@@ -132,13 +134,14 @@ export const claude = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('claude');
     return {
       async *parse() {
         // Collect all .jsonl files from this source directory
         let files;
         try {
-          const allEntries = await readdir(source.path);
+          const allEntries = await boundedReaddir(source.path, budget);
           files = allEntries.filter(f => f.endsWith('.jsonl'));
         } catch {
           return;
@@ -148,7 +151,7 @@ export const claude = {
           const filePath = join(source.path, file);
           let content;
           try {
-            content = await readFile(filePath, 'utf-8');
+            content = await readSessionText(filePath, budget);
           } catch { continue; }
 
           const lines = content.split('\n').filter(l => l.trim());
@@ -224,16 +227,16 @@ export const claude = {
 
         // Also check subagents directories
         try {
-          const entries = await readdir(source.path);
+          const entries = await boundedReaddir(source.path, budget);
           for (const entry of entries) {
             const subagentsPath = join(source.path, entry, 'subagents');
-            const subFiles = await readdir(subagentsPath).catch(() => []);
+            const subFiles = await boundedReaddir(subagentsPath, budget).catch(() => []);
             for (const sf of subFiles) {
               if (!sf.endsWith('.jsonl')) continue;
               const filePath = join(subagentsPath, sf);
               let content;
               try {
-                content = await readFile(filePath, 'utf-8');
+                content = await readSessionText(filePath, budget);
               } catch { continue; }
 
               const lines = content.split('\n').filter(l => l.trim());

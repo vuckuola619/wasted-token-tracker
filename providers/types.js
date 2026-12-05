@@ -39,13 +39,19 @@
  */
 
 /**
+ * @typedef {Object} ProviderIngestionBudget
+ * @property {function(): void} assertSafe
+ * @property {function(): void} reserveCall
+ */
+
+/**
  * @typedef {Object} Provider
  * @property {string} name - Unique identifier
  * @property {string} displayName - Human-readable name
  * @property {function(string): string} modelDisplayName
  * @property {function(string): string} toolDisplayName
- * @property {function(): Promise<SessionSource[]>} discoverSessions
- * @property {function(SessionSource, Set<string>): SessionParser} createSessionParser
+ * @property {function(ProviderIngestionBudget=): Promise<SessionSource[]>} discoverSessions
+ * @property {function(SessionSource, Set<string>, ProviderIngestionBudget=): SessionParser} createSessionParser
  */
 
 export const PROVIDER_TYPES = 'types'; // module marker

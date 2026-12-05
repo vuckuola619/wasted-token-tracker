@@ -22,10 +22,11 @@
  * Models used: Gemini 3.1 Pro (default), Claude Opus 4.x, Sonnet 4.x (via model selection)
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 // ─── Antigravity uses ~4 bytes per token on average in protobuf encoding ───
 const BYTES_PER_TOKEN_ESTIMATE = 4;
@@ -72,13 +73,13 @@ const HINTS_CACHE_TTL = 30_000; // 30s cache
  * Load model hints from config file.
  * Cached for 30 seconds to avoid disk thrashing during bulk parsing.
  */
-async function loadModelHints() {
+async function loadModelHints(budget) {
   const now = Date.now();
   if (_hintsCache && (now - _hintsCacheTime) < HINTS_CACHE_TTL) return _hintsCache;
 
   for (const hintsPath of MODEL_HINTS_PATHS) {
     try {
-      const raw = await readFile(hintsPath, 'utf-8');
+      const raw = await readSessionText(hintsPath, budget);
       _hintsCache = JSON.parse(raw);
       _hintsCacheTime = now;
       return _hintsCache;
@@ -158,11 +159,11 @@ function normalizeModelName(raw) {
  * Reads USER_SETTINGS_CHANGE entries to find the last model selection.
  * Returns null if no model change found (caller should fall back to default).
  */
-async function detectModelFromOverview(convId) {
+async function detectModelFromOverview(convId, budget) {
   const overviewPath = join(getBrainDir(), convId, '.system_generated', 'logs', 'overview.txt');
   let raw;
   try {
-    raw = await readFile(overviewPath, 'utf-8');
+    raw = await readSessionText(overviewPath, budget);
   } catch {
     return null; // No overview.txt — brain dir may not have logs
   }
@@ -204,8 +205,8 @@ async function detectModelFromOverview(convId) {
  *   3. Default model from model_hints.json
  *   4. Hardcoded fallback: gemini-3.1-pro
  */
-async function detectModel(convId) {
-  const hints = await loadModelHints();
+async function detectModel(convId, budget) {
+  const hints = await loadModelHints(budget);
 
   // 1. Per-conversation override (exact match or prefix match)
   if (hints.conversations) {
@@ -217,7 +218,7 @@ async function detectModel(convId) {
   }
 
   // 2. Auto-detect from overview.txt log
-  const autoDetected = await detectModelFromOverview(convId);
+  const autoDetected = await detectModelFromOverview(convId, budget);
   if (autoDetected) return autoDetected;
 
   // 3. Default from hints file, or hardcoded fallback
@@ -271,13 +272,14 @@ export const antigravity = {
     return map[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('antigravity');
     const sources = [];
     const conversationsDir = getConversationsDir();
     const brainDir = getBrainDir();
 
     try {
-      const files = await readdir(conversationsDir);
+      const files = await boundedReaddir(conversationsDir, budget);
       for (const file of files) {
         if (!file.endsWith('.pb')) continue;
         const convId = basename(file, '.pb');
@@ -301,7 +303,8 @@ export const antigravity = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('antigravity');
     return {
       async *parse() {
         const convId = source._convId || basename(source.path, '.pb');
@@ -314,7 +317,7 @@ export const antigravity = {
         const pbSize = pbStat.size;
         if (pbSize < 100) return; // Skip empty/tiny conversations
 
-        const model = await detectModel(convId);
+        const model = await detectModel(convId, budget);
         // Use birthtime (conversation creation) for accurate date filtering.
         // mtime updates on every write — all active sessions would appear as "today".
         const timestamp = (pbStat.birthtime || pbStat.mtime).toISOString();
@@ -329,13 +332,13 @@ export const antigravity = {
         const brainPath = join(getBrainDir(), convId);
         const stepsDir = join(brainPath, '.system_generated', 'steps');
         try {
-          const stepDirs = await readdir(stepsDir);
+          const stepDirs = await boundedReaddir(stepsDir, budget);
           for (const stepNum of stepDirs) {
             const stepDir = join(stepsDir, stepNum);
             const stepStat = await stat(stepDir).catch(() => null);
             if (stepStat?.isDirectory()) {
               // Each step is a tool call (read_url_content, view_file, etc.)
-              const files = await readdir(stepDir).catch(() => []);
+              const files = await boundedReaddir(stepDir, budget).catch(() => []);
               if (files.some(f => f.endsWith('.md'))) tools.push('WebFetch');
               else tools.push('Read');
             }
@@ -345,7 +348,7 @@ export const antigravity = {
         // ─── Check for artifacts (indicates write operations) ───
         const artifactsDir = join(brainPath, 'artifacts');
         try {
-          const artifacts = await readdir(artifactsDir);
+          const artifacts = await boundedReaddir(artifactsDir, budget);
           if (artifacts.length > 0) tools.push('Edit');
         } catch {}
 

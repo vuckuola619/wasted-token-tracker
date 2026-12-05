@@ -11,10 +11,11 @@
  *   - ui_messages.json — UI state
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function getClineDirs() {
   const dirs = [];
@@ -59,13 +60,14 @@ export const cline = {
     return map[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('cline');
     const sources = [];
 
     for (const baseDir of getClineDirs()) {
       const tasksDir = join(baseDir, 'tasks');
       try {
-        const taskIds = await readdir(tasksDir);
+        const taskIds = await boundedReaddir(tasksDir, budget);
         for (const taskId of taskIds) {
           const taskDir = join(tasksDir, taskId);
           const s = await stat(taskDir).catch(() => null);
@@ -83,12 +85,13 @@ export const cline = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('cline');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         let messages;

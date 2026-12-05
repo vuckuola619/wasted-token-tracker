@@ -18,10 +18,10 @@
  * Default model: gemini-2.5-pro (unless overridden in entry)
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 const DEFAULT_MODEL = 'gemini-2.5-pro';
 
@@ -50,13 +50,12 @@ export const geminiCli = {
     return rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('geminicli');
     const sources = [];
     for (const dir of getGeminiCliDirs()) {
       try {
-        const s = await stat(dir).catch(() => null);
-        if (!s?.isDirectory()) continue;
-        const files = await readdir(dir, { recursive: true }).catch(() => []);
+        const files = await boundedReaddir(dir, budget, { recursive: true }).catch(() => []);
         for (const file of (Array.isArray(files) ? files : [])) {
           const name = typeof file === 'string' ? file : file.name;
           if (name && (name.endsWith('.json') || name.endsWith('.jsonl'))) {
@@ -73,12 +72,13 @@ export const geminiCli = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('geminicli');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         const lines = content.split('\n').filter(l => l.trim());

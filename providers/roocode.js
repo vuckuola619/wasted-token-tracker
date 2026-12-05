@@ -21,10 +21,11 @@
  * Default model: claude-sonnet-4-5
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 const DEFAULT_MODEL = 'claude-sonnet-4-5';
 const EXTENSION_ID = 'rooveterinaryinc.roo-cline';
@@ -80,7 +81,8 @@ export const rooCode = {
     return map[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('roocode');
     const sources = [];
 
     for (const tasksDir of getRooCodeDirs()) {
@@ -88,7 +90,7 @@ export const rooCode = {
         const s = await stat(tasksDir).catch(() => null);
         if (!s?.isDirectory()) continue;
 
-        const taskIds = await readdir(tasksDir).catch(() => []);
+        const taskIds = await boundedReaddir(tasksDir, budget).catch(() => []);
         for (const taskId of taskIds) {
           const taskDir = join(tasksDir, taskId);
           const ds = await stat(taskDir).catch(() => null);
@@ -110,12 +112,13 @@ export const rooCode = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('roocode');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         let messages;

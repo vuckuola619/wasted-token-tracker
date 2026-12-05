@@ -38,6 +38,35 @@ import { rooCode } from './roocode.js';
 import { zed } from './zed.js';
 import { extendedProviders } from './extended.js';
 import { sqliteProviders } from './sqlite_providers.js';
+import { auditLog } from '../security.js';
+import { admitSessionSource, createIngestionContext, IngestionLimitError } from './ingestion.js';
+
+function recordDiscoveryFailure(provider, err) {
+  if (err instanceof IngestionLimitError) {
+    auditLog('provider_ingestion_rejected', { provider: provider.name, reason: err.message });
+  }
+}
+
+async function discoverProviderSessions(provider, ingestionContext) {
+  const budget = ingestionContext.forProvider(provider.name);
+  const sessions = await provider.discoverSessions(budget);
+  const admitted = [];
+  for (const session of sessions) {
+    if (session.scraperType) {
+      // SQLite providers already enforce a format-specific 50 MiB limit.
+      admitted.push(session);
+      continue;
+    }
+    try {
+      admitted.push(await admitSessionSource(session, budget));
+    } catch (err) {
+      if (err instanceof IngestionLimitError) throw err;
+      // Files can disappear between discovery and admission; preserve that behavior.
+    }
+  }
+  budget.assertSafe();
+  return admitted;
+}
 
 /** All registered providers — order matters for display priority */
 export const providers = [
@@ -63,7 +92,7 @@ export const providers = [
  * @param {string} [providerFilter] - 'all', 'antigravity', 'claude', 'codex', etc.
  * @returns {Promise<import('./types.js').SessionSource[]>}
  */
-export async function discoverAllSessions(providerFilter) {
+export async function discoverAllSessions(providerFilter, ingestionContext = createIngestionContext()) {
   const filtered = providerFilter && providerFilter !== 'all'
     ? providers.filter(p => p.name === providerFilter)
     : providers;
@@ -71,10 +100,10 @@ export async function discoverAllSessions(providerFilter) {
   const all = [];
   for (const provider of filtered) {
     try {
-      const sessions = await provider.discoverSessions();
-      all.push(...sessions);
+      all.push(...await discoverProviderSessions(provider, ingestionContext));
     } catch (err) {
-      // Silently skip providers that fail (e.g., tool not installed)
+      recordDiscoveryFailure(provider, err);
+      // Otherwise skip providers that fail (e.g., tool not installed).
     }
   }
   return all;
@@ -99,17 +128,20 @@ export function getProviderNames() {
  */
 export async function getActiveProviders() {
   const active = [];
+  const ingestionContext = createIngestionContext();
   for (const provider of providers) {
     try {
-      const sessions = await provider.discoverSessions();
-      if (sessions.length > 0) {
+      const admitted = await discoverProviderSessions(provider, ingestionContext);
+      if (admitted.length > 0) {
         active.push({
           name: provider.name,
           displayName: provider.displayName,
-          sessionCount: sessions.length,
+          sessionCount: admitted.length,
         });
       }
-    } catch {}
+    } catch (err) {
+      recordDiscoveryFailure(provider, err);
+    }
   }
   return active;
 }
@@ -120,13 +152,14 @@ export async function getActiveProviders() {
  */
 export async function getProviderWatchPaths() {
   const results = [];
+  const ingestionContext = createIngestionContext();
   for (const provider of providers) {
     try {
-      const sessions = await provider.discoverSessions();
-      if (sessions.length > 0) {
+      const admitted = await discoverProviderSessions(provider, ingestionContext);
+      if (admitted.length > 0) {
         // Collect unique parent directories from session paths
         const dirs = new Set();
-        for (const session of sessions) {
+        for (const session of admitted) {
           if (session.path) {
             // Watch the parent directory of each session
             const { dirname } = await import('path');
@@ -141,7 +174,9 @@ export async function getProviderWatchPaths() {
           });
         }
       }
-    } catch {}
+    } catch (err) {
+      recordDiscoveryFailure(provider, err);
+    }
   }
   return results;
 }

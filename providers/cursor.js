@@ -11,10 +11,11 @@
  * We scan for known log files and usage databases.
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function getCursorDir() {
   if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'Cursor');
@@ -62,13 +63,14 @@ export const cursor = {
     return map[rawTool] ?? rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('cursor');
     const sources = [];
     const dirs = getCursorStorageDirs();
 
     for (const dir of dirs) {
       try {
-        const entries = await readdir(dir);
+        const entries = await boundedReaddir(dir, budget);
         for (const entry of entries) {
           const fullPath = join(dir, entry);
           const s = await stat(fullPath).catch(() => null);
@@ -81,7 +83,7 @@ export const cursor = {
 
           // Look in subdirectories for workspace-specific data
           if (s.isDirectory()) {
-            const subFiles = await readdir(fullPath).catch(() => []);
+            const subFiles = await boundedReaddir(fullPath, budget).catch(() => []);
             for (const sf of subFiles) {
               if (sf.endsWith('.json') || sf.endsWith('.jsonl') || sf === 'usage.db') {
                 sources.push({ path: join(fullPath, sf), project: entry, provider: 'cursor' });
@@ -95,12 +97,13 @@ export const cursor = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('cursor');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         // Try to parse as JSON array of conversations

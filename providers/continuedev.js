@@ -10,10 +10,11 @@
  *   saoudrizwan.continue or continue.continue
  */
 
-import { readdir, readFile, stat } from 'fs/promises';
+import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { homedir } from 'os';
 import { calculateCost } from '../models.js';
+import { boundedReaddir, createProviderBudget, readSessionText } from './ingestion.js';
 
 function getContinueDirs() {
   return [
@@ -35,12 +36,13 @@ export const continuedev = {
     return rawTool;
   },
 
-  async discoverSessions() {
+  async discoverSessions(suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('continue');
     const sources = [];
 
     for (const dir of getContinueDirs()) {
       try {
-        const entries = await readdir(dir);
+        const entries = await boundedReaddir(dir, budget);
         for (const entry of entries) {
           if (!entry.endsWith('.json') && !entry.endsWith('.jsonl')) continue;
           const full = join(dir, entry);
@@ -55,12 +57,13 @@ export const continuedev = {
     return sources;
   },
 
-  createSessionParser(source, seenKeys) {
+  createSessionParser(source, seenKeys, suppliedBudget) {
+    const budget = suppliedBudget ?? createProviderBudget('continue');
     return {
       async *parse() {
         let content;
         try {
-          content = await readFile(source.path, 'utf-8');
+          content = await readSessionText(source.path, budget);
         } catch { return; }
 
         // Try JSON first, then JSONL
